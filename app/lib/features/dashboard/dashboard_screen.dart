@@ -254,7 +254,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Owner · ${SettingsRepository.instance.active.nama}',
+                        Text(
+                            '${ApiClient.instance.userRole ?? 'Owner'} · ${SettingsRepository.instance.active.nama}',
                             style: numStyle(size: 15)),
                         const SizedBox(height: 2),
                         const Text('Sesi aktif',
@@ -387,7 +388,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     children: [
                       const TextSpan(text: 'Halo, '),
                       TextSpan(
-                        text: 'Owner!',
+                        text:
+                            '${ApiClient.instance.userName?.split(' ').first ?? 'Owner'}!',
                         style: numStyle(size: 20),
                       ),
                     ],

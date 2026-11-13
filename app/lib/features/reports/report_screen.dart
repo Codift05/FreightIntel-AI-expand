@@ -9,6 +9,7 @@ import '../../core/widgets/app_card.dart';
 import '../../core/widgets/pressable.dart';
 import '../../core/widgets/screen_header.dart';
 import '../../core/network/api_client.dart';
+import '../../core/widgets/access_denied.dart';
 
 typedef _Period = ({
   String label,
@@ -35,6 +36,7 @@ class _ReportScreenState extends State<ReportScreen> {
   int _idx = 0;
   /// false = angka di layar masih contoh, bukan dari server.
   bool _live = false;
+  ApiDenied? _denied;
 
   @override
   void initState() {
@@ -47,7 +49,13 @@ class _ReportScreenState extends State<ReportScreen> {
   Future<void> _muat() async {
     final res = await ApiClient.instance
         .get('/reports', query: {'period': _periodApi});
-    if (!mounted || res is! Map<String, dynamic>) return;
+    if (!mounted) return;
+    if (res is ApiDenied) {
+      setState(() => _denied = res);
+      return;
+    }
+    if (res is! Map<String, dynamic>) return;
+    if (_denied != null) setState(() => _denied = null);
     int num0(dynamic v) => (v as num?)?.round() ?? 0;
     final lr = res['barisLabaRugi'];
     final ak = res['barisArusKas'];
@@ -305,6 +313,15 @@ class _ReportScreenState extends State<ReportScreen> {
                 onTap: _openExport,
               ),
             ),
+            if (_denied != null)
+              Expanded(
+                child: AccessDenied(
+                  pesan: _denied!.message,
+                  perluMasukUlang: _denied!.perluMasukUlang,
+                  onCobaLagi: _muat,
+                ),
+              )
+            else
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),

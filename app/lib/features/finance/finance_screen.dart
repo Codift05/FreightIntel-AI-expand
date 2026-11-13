@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 import 'package:skeletonizer/skeletonizer.dart';
+import '../../core/network/api_client.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/access_denied.dart';
 import '../customers/customers_screen.dart';
 import '../reports/report_screen.dart';
 import '../vendors/vendors_screen.dart';
@@ -48,11 +50,14 @@ class _FinanceScreenState extends State<FinanceScreen> {
     super.dispose();
   }
 
+  ApiDenied? _denied;
+
   Future<void> _load() async {
     final data = await _repo.fetch();
     if (!mounted) return;
     setState(() {
       _inv = data;
+      _denied = _repo.lastDenied;
       _loading = false;
     });
   }
@@ -206,6 +211,18 @@ class _FinanceScreenState extends State<FinanceScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_denied != null) {
+      return SafeArea(
+        child: AccessDenied(
+          pesan: _denied!.message,
+          perluMasukUlang: _denied!.perluMasukUlang,
+          onCobaLagi: () {
+            setState(() => (_loading = true, _denied = null));
+            _load();
+          },
+        ),
+      );
+    }
     if (!_loading && _inv.isEmpty) {
       return SafeArea(
         child: Column(

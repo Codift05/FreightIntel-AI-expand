@@ -83,6 +83,10 @@ class FinanceRepository {
   FinanceRepository._();
   static final instance = FinanceRepository._();
 
+  /// Diisi bila server menolak akses (401/403). Layar memakainya untuk
+  /// berkata jujur, bukan diam-diam menampilkan data contoh.
+  ApiDenied? lastDenied;
+
   List<Invoice>? _cache;
   bool get hasCache => _cache != null;
   List<Invoice> get cached => _cache ?? const [];
@@ -131,6 +135,7 @@ class FinanceRepository {
   Future<List<Invoice>> fetch() async {
     if (_cache != null) return _cache!;
     final res = await ApiClient.instance.get('/finance/invoices');
+    lastDenied = res is ApiDenied ? res : null;
     if (res is List) {
       final list = res
           .whereType<Map<String, dynamic>>()

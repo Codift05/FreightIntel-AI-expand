@@ -66,8 +66,13 @@ class VendorRepository {
   VendorRepository._();
   static final instance = VendorRepository._();
 
+  /// Diisi bila server menolak akses (401/403). Layar memakainya untuk
+  /// berkata jujur, bukan diam-diam menampilkan data contoh.
+  ApiDenied? lastDenied;
+
   Future<List<Vendor>> fetch() async {
     final res = await ApiClient.instance.get('/vendors');
+    lastDenied = res is ApiDenied ? res : null;
     if (res is List) {
       final list = <Vendor>[];
       var i = 0;

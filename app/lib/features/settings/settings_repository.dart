@@ -123,6 +123,10 @@ class SettingsRepository {
   SettingsRepository._();
   static final instance = SettingsRepository._();
 
+  /// Diisi bila server menolak akses (401/403). Layar memakainya untuk
+  /// berkata jujur, bukan diam-diam menampilkan data contoh.
+  ApiDenied? lastDenied;
+
   // --- Perusahaan & cabang -------------------------------------------------
   final List<Company> companies = [
     const Company(
@@ -197,6 +201,7 @@ class SettingsRepository {
   /// Sinkronisasi data perusahaan, cabang, pengguna, dan log audit dari backend.
   Future<void> syncFromBackend() async {
     final res = await ApiClient.instance.get('/settings/overview');
+    lastDenied = res is ApiDenied ? res : null;
     if (res is! Map<String, dynamic>) return;
 
     final rawCompanies = res['companies'];

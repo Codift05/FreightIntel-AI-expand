@@ -13,6 +13,18 @@ import 'package:http/http.dart' as http;
 /// - Timeout cepat (`1500ms`) agar saat peranti benar-benar offline (mis. HP
 ///   klien tanpa koneksi ke server), repository langsung jatuh ke data
 ///   fallback tanpa jeda panjang.
+/// Penanda bahwa server **menjawab** tetapi menolak aksesnya (401/403).
+///
+/// Dibedakan dari `null` (tidak terjangkau) supaya layar bisa berkata jujur
+/// "Anda tidak punya akses" alih-alih diam-diam menampilkan data contoh.
+class ApiDenied {
+  final int status;
+  final String message;
+  const ApiDenied(this.status, this.message);
+
+  bool get perluMasukUlang => status == 401;
+}
+
 class ApiClient {
   ApiClient._();
   static final instance = ApiClient._();
@@ -25,6 +37,9 @@ class ApiClient {
   String? _resolvedBase;
   String? accessToken;
   String? companyId;
+  /// Identitas pengguna yang sedang masuk, dipakai sapaan & sheet profil.
+  String? userName;
+  String? userRole;
   bool lastCallOnline = false;
 
   String get currentBaseUrl => _resolvedBase ?? _candidates.first;
@@ -96,6 +111,8 @@ class ApiClient {
         // Backend mengirim perusahaan sebagai objek bersarang
         // (`user.company.id`). Bentuk datar `user.companyId` tetap diterima
         // supaya klien lama/baru sama-sama jalan.
+        userName = user['name'] as String?;
+        userRole = user['role'] as String?;
         final company = user['company'];
         companyId = company is Map<String, dynamic>
             ? company['id'] as String?
@@ -150,6 +167,24 @@ class ApiClient {
           lastCallOnline = true;
           final text = utf8.decode(res.bodyBytes);
           return text.isEmpty ? null : jsonDecode(text);
+        }
+        // Server menjawab tapi menolak: jangan coba host lain, dan jangan
+        // disamakan dengan offline.
+        if (res.statusCode == 401 || res.statusCode == 403) {
+          _resolvedBase = base;
+          lastCallOnline = true;
+          String pesan = res.statusCode == 401
+              ? 'Sesi berakhir. Silakan masuk ulang.'
+              : 'Peran Anda tidak punya akses ke data ini.';
+          try {
+            final body = jsonDecode(utf8.decode(res.bodyBytes));
+            if (body is Map && body['message'] is String) {
+              pesan = body['message'] as String;
+            }
+          } catch (_) {
+            // biarkan pesan bawaan
+          }
+          return ApiDenied(res.statusCode, pesan);
         }
       } catch (_) {
         // Coba kandidat berikutnya atau jatuh ke offline fallback di repository.

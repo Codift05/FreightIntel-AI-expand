@@ -83,6 +83,10 @@ class ShipmentRepository {
   ShipmentRepository._();
   static final instance = ShipmentRepository._();
 
+  /// Diisi bila server menolak akses (401/403). Layar memakainya untuk
+  /// berkata jujur, bukan diam-diam menampilkan data contoh.
+  ApiDenied? lastDenied;
+
   static const pageSize = 6;
 
   final List<Shipment> _cache = [];
@@ -133,6 +137,7 @@ class ShipmentRepository {
       'page': '$page',
       'pageSize': '$pageSize',
     });
+    lastDenied = res is ApiDenied ? res : null;
     if (res is List) {
       final slice = res
           .whereType<Map<String, dynamic>>()

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 import 'package:skeletonizer/skeletonizer.dart';
+import '../../core/network/api_client.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/access_denied.dart';
 import '../../core/widgets/mode_icon.dart';
 import '../../core/illustrations.dart';
 import '../../core/widgets/app_card.dart';
@@ -28,6 +30,7 @@ class _ShipmentsScreenState extends State<ShipmentsScreen> {
   String? _status; // null = semua
   int _page = 0;
   bool _initialLoading = true;
+  ApiDenied? _denied;
   bool _loadingMore = false;
   bool _end = false;
 
@@ -56,6 +59,7 @@ class _ShipmentsScreenState extends State<ShipmentsScreen> {
     final batch = await _repo.fetchPage(_page);
     if (!mounted) return;
     setState(() {
+      _denied = _repo.lastDenied;
       if (batch.isEmpty) {
         _end = true;
       } else {
@@ -115,6 +119,18 @@ class _ShipmentsScreenState extends State<ShipmentsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_denied != null) {
+      return SafeArea(
+        child: AccessDenied(
+          pesan: _denied!.message,
+          perluMasukUlang: _denied!.perluMasukUlang,
+          onCobaLagi: () {
+            setState(() => (_denied = null, _initialLoading = true, _end = false));
+            _loadMore();
+          },
+        ),
+      );
+    }
     if (_initialLoading) {
       return SafeArea(
         child: Skeletonizer(

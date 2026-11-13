@@ -59,8 +59,13 @@ class CustomerRepository {
   CustomerRepository._();
   static final instance = CustomerRepository._();
 
+  /// Diisi bila server menolak akses (401/403). Layar memakainya untuk
+  /// berkata jujur, bukan diam-diam menampilkan data contoh.
+  ApiDenied? lastDenied;
+
   Future<List<Customer>> fetch() async {
     final res = await ApiClient.instance.get('/customers');
+    lastDenied = res is ApiDenied ? res : null;
     if (res is List) {
       final list = <Customer>[];
       var i = 0;

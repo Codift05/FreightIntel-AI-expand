@@ -175,6 +175,27 @@ export PDF/Excel benar-benar menghasilkan file.
 - Insight tab icon changed star → `lamp_charge`. Finance localized to ID.
 
 ## Changelog
+- 2026-11-13 (z) — **Layar menolak dengan jujur saat server membalas 403.**
+  - Akar masalah di `ApiClient._request`: respons 401/403 jatuh ke kandidat
+    host berikutnya lalu berakhir `lastCallOnline = false; return null` -
+    **tidak bisa dibedakan dari offline**, sehingga repository diam-diam
+    menampilkan data contoh. Dengan RBAC aktif, Staff yang membuka Finance
+    akan melihat "Rp 789 jt" seolah itu data perusahaan.
+  - `ApiDenied(status, message)` (baru) dikembalikan khusus untuk 401/403,
+    membawa pesan dari server. `null` tetap berarti "tidak terjangkau".
+  - `core/widgets/access_denied.dart` (baru): `AccessDenied` mengganti **isi
+    layar sepenuhnya** - menampilkan angka contoh di samping pesan penolakan
+    justru membuat data demo terbaca sebagai data perusahaan.
+  - Lima repository (`customer`, `vendor`, `settings`, `finance`, `shipment`)
+    mengekspos `lastDenied`; enam layar memakainya: Customers, Vendors,
+    Finance, Shipments, Pengaturan, Laporan - masing-masing dengan "Coba lagi".
+  - **Bonus temuan:** sapaan Dashboard dipatok `'Owner!'` sehingga Staff yang
+    login tetap disapa "Halo, Owner!". `ApiClient` kini menyimpan `userName`
+    dan `userRole` dari respons login; sapaan dan sheet profil mengikutinya.
+  - **Terverifikasi di emulator** dengan login `andi.staff@nusantara.co.id`:
+    Finance menampilkan "Tidak punya akses - butuh REVENUE_LIHAT atau
+    COST_LIHAT" (pesan dari server), sedangkan Shipments dan Dashboard tetap
+    tampil normal karena izinnya ada. Sapaan berubah jadi "Halo, Andi!".
 - 2026-11-13 (y) — **Export laporan berfungsi + semua angka pertumbuhan palsu
   dibuang.** Rincian backend di `docs/BACKEND.md` 6 & 7.
   - Layar Laporan kini membaca `GET /reports`, jadi isinya **identik** dengan

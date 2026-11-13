@@ -123,6 +123,10 @@ Penjelasan lengkap di `app/DESIGN.md`. Yang paling sering dilanggar agent:
 - **Avatar dipasang tanpa border.** Cincin putih di atas bg `#EFF1F3` terbaca
   sebagai halo.
 - **Struktur bottom nav sudah disetujui user — jangan diubah**, warna saja.
+- **`null` vs `ApiDenied`.** `ApiClient` mengembalikan `null` bila server tidak
+  terjangkau, dan `ApiDenied` bila server **menolak** (401/403). Layar wajib
+  membedakannya: offline -> data contoh bertanda, ditolak -> widget
+  `AccessDenied`. Menyamakan keduanya pernah menyembunyikan bug berhari-hari.
 - **Tidak ada kontrol mati.** Fitur yang belum jalan harus menjelaskan diri
   (SnackBar/chip), bukan diam saja saat ditekan.
 - **Setiap angka demo ditandai jujur** (`DemoNote`), jangan tampil seolah data

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 import '../../core/illustrations.dart';
+import '../../core/network/api_client.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/access_denied.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/pressable.dart';
 import '../../core/widgets/screen_header.dart';
@@ -24,11 +26,13 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final _repo = SettingsRepository.instance;
+  ApiDenied? _denied;
 
   @override
   void initState() {
     super.initState();
     _repo.syncFromBackend().then((_) {
+      _denied = _repo.lastDenied;
       if (mounted) setState(() {});
     });
   }
@@ -114,6 +118,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final c = _repo.active;
+    if (_denied != null) {
+      return Scaffold(
+        backgroundColor: AppColors.bg,
+        body: SafeArea(
+          child: Column(
+            children: [
+              const ScreenHeader('Pengaturan'),
+              Expanded(
+                child: AccessDenied(
+                  pesan: _denied!.message,
+                  perluMasukUlang: _denied!.perluMasukUlang,
+                  onCobaLagi: () {
+                    setState(() => _denied = null);
+                    _repo.syncFromBackend().then((_) {
+                      _denied = _repo.lastDenied;
+                      if (mounted) setState(() {});
+                    });
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Scaffold(
       backgroundColor: AppColors.bg,
       body: SafeArea(

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 import 'package:skeletonizer/skeletonizer.dart';
+import '../../core/network/api_client.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/access_denied.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/screen_header.dart';
 import 'vendor_repository.dart';
@@ -18,12 +20,14 @@ class VendorsScreen extends StatefulWidget {
 class _VendorsScreenState extends State<VendorsScreen> {
   List<Vendor> _all = const [];
   bool _loading = true;
+  ApiDenied? _denied;
   bool _banding = false; // mode perbandingan
 
   @override
   void initState() {
     super.initState();
     VendorRepository.instance.fetch().then((v) {
+      _denied = VendorRepository.instance.lastDenied;
       if (mounted) setState(() => (_all = v, _loading = false));
     });
   }
@@ -39,6 +43,14 @@ class _VendorsScreenState extends State<VendorsScreen> {
     trend: [0, 0, 0, 0, 0, 0],
     rincian: [],
   );
+
+  void _muatUlang() {
+    setState(() => (_loading = true, _denied = null));
+    VendorRepository.instance.fetch().then((v) {
+      _denied = VendorRepository.instance.lastDenied;
+      if (mounted) setState(() => (_all = v, _loading = false));
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -67,6 +79,15 @@ class _VendorsScreenState extends State<VendorsScreen> {
                 onTap: () => setState(() => _banding = !_banding),
               ),
             ),
+            if (_denied != null)
+              Expanded(
+                child: AccessDenied(
+                  pesan: _denied!.message,
+                  perluMasukUlang: _denied!.perluMasukUlang,
+                  onCobaLagi: _muatUlang,
+                ),
+              )
+            else
             Expanded(
               child: Skeletonizer(
                 enabled: _loading,
