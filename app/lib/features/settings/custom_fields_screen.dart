@@ -117,13 +117,14 @@ class _CustomFieldsScreenState extends State<CustomFieldsScreen> {
                           borderRadius:
                               BorderRadius.circular(AppRadii.pill)),
                     ),
-                    onPressed: () {
+                    onPressed: () async {
                       final n = nama.text.trim();
                       if (n.isNotEmpty) {
-                        setState(() => _repo.addCustomField(
-                            CustomField(n, _target, tipe, wajib: wajib)));
+                        await _repo.addCustomField(
+                            CustomField(n, _target, tipe, wajib: wajib));
+                        if (mounted) setState(() {});
                       }
-                      Navigator.of(ctx).pop();
+                      if (ctx.mounted) Navigator.of(ctx).pop();
                     },
                     child: const Text('Tambah field',
                         style: TextStyle(
@@ -138,14 +139,19 @@ class _CustomFieldsScreenState extends State<CustomFieldsScreen> {
     ).whenComplete(nama.dispose);
   }
 
-  void _hapus(CustomField f) {
-    setState(() => _repo.fields.remove(f));
+  Future<void> _hapus(CustomField f) async {
+    await _repo.removeCustomField(f);
+    if (!mounted) return;
+    setState(() {});
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('Field "${f.nama}" dihapus.'),
         action: SnackBarAction(
           label: 'Batalkan',
-          onPressed: () => setState(() => _repo.fields.add(f)),
+          onPressed: () async {
+            await _repo.addCustomField(f);
+            if (mounted) setState(() {});
+          },
         ),
       ),
     );

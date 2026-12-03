@@ -4,26 +4,17 @@ import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
+import '../../core/analytics/local_analytics_service.dart';
+import '../../core/export/local_report_exporter.dart';
+import '../../core/storage/local_database.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/pressable.dart';
 import '../../core/widgets/screen_header.dart';
-import '../../core/network/api_client.dart';
-import '../../core/widgets/access_denied.dart';
+import '../finance/finance_repository.dart';
+import '../settings/settings_repository.dart';
 
-typedef _Period = ({
-  String label,
-  int pendapatan,
-  int biaya,
-  int kasMasuk,
-  int kasKeluar,
-  int saldoAwal,
-  /// null = tidak ada periode pembanding; badge disembunyikan.
-  double? tumbuh,
-  List<({String nama, int jt})> rincianBiaya,
-});
-
-/// Laporan keuangan bulanan & tahunan + export (FR-RPT-01..05).
+/// Laporan keuangan bulanan & tahunan + export lokal (PDF & CSV).
 class ReportScreen extends StatefulWidget {
   const ReportScreen({super.key});
 
@@ -34,151 +25,43 @@ class ReportScreen extends StatefulWidget {
 class _ReportScreenState extends State<ReportScreen> {
   bool _tahunan = false;
   int _idx = 0;
-  /// false = angka di layar masih contoh, bukan dari server.
-  bool _live = false;
-  ApiDenied? _denied;
+  List<ReportPeriodData> _list = const [
+    (
+      label: 'Memuat...',
+      pendapatan: 0,
+      biaya: 0,
+      kasMasuk: 0,
+      kasKeluar: 0,
+      saldoAwal: 0,
+      tumbuh: null,
+      rincianBiaya: [],
+    ),
+  ];
 
   @override
   void initState() {
     super.initState();
+    LocalDatabase.instance.changeTick.addListener(_muat);
     _muat();
   }
 
-  /// Ambil angka laporan dari server supaya layar dan berkas export
-  /// menampilkan isi yang sama persis.
+  @override
+  void dispose() {
+    LocalDatabase.instance.changeTick.removeListener(_muat);
+    super.dispose();
+  }
+
   Future<void> _muat() async {
-    final res = await ApiClient.instance
-        .get('/reports', query: {'period': _periodApi});
-    if (!mounted) return;
-    if (res is ApiDenied) {
-      setState(() => _denied = res);
-      return;
-    }
-    if (res is! Map<String, dynamic>) return;
-    if (_denied != null) setState(() => _denied = null);
-    int num0(dynamic v) => (v as num?)?.round() ?? 0;
-    final lr = res['barisLabaRugi'];
-    final ak = res['barisArusKas'];
-    final kat = res['biayaKategori'];
-    if (lr is! List || lr.length < 3 || ak is! List || ak.length < 3) return;
+    final rows =
+        await LocalAnalyticsService.instance.computeReports(yearly: _tahunan);
+    if (!mounted || rows.isEmpty) return;
     setState(() {
-      final i = _tahunan ? 0 : _idx;
-      final base = _list[i];
-      _list[i] = (
-        // Nama periode tetap dari daftar lokal ("Oktober 2026"), bukan
-        // periodeLabel server ("Bulanan"), supaya chip tetap konsisten.
-        label: base.label,
-        pendapatan: num0((lr[0] as List)[1]),
-        biaya: num0((lr[1] as List)[1]).abs(),
-        kasMasuk: num0((ak[0] as List)[1]),
-        kasKeluar: num0((ak[1] as List)[1]).abs(),
-        saldoAwal: base.saldoAwal,
-        tumbuh: ((res['m'] as Map?)?['profitGrowthPct'] as num?)?.toDouble(),
-        rincianBiaya: kat is List && kat.isNotEmpty
-            ? [
-                for (final b in kat)
-                  (
-                    nama: (b['nama'] as String?) ?? '-',
-                    jt: num0(b['jt']),
-                  )
-              ]
-            : base.rincianBiaya,
-      );
-      _live = true;
+      _list = rows;
+      _idx = _idx.clamp(0, rows.length - 1);
     });
   }
 
-  final _bulanan = <_Period>[
-    (
-      label: 'Oktober 2026',
-      pendapatan: 3400,
-      biaya: 2610,
-      kasMasuk: 2980,
-      kasKeluar: 2440,
-      saldoAwal: 1120,
-      tumbuh: null,
-      rincianBiaya: [
-        (nama: 'Trucking', jt: 920),
-        (nama: 'Ocean & air freight', jt: 1040),
-        (nama: 'Handling & gudang', jt: 310),
-        (nama: 'Dokumen & bea', jt: 240),
-        (nama: 'Operasional kantor', jt: 100),
-      ],
-    ),
-    (
-      label: 'September 2026',
-      pendapatan: 3120,
-      biaya: 2410,
-      kasMasuk: 2760,
-      kasKeluar: 2280,
-      saldoAwal: 980,
-      tumbuh: null,
-      rincianBiaya: [
-        (nama: 'Trucking', jt: 780),
-        (nama: 'Ocean & air freight', jt: 980),
-        (nama: 'Handling & gudang', jt: 300),
-        (nama: 'Dokumen & bea', jt: 250),
-        (nama: 'Operasional kantor', jt: 100),
-      ],
-    ),
-    (
-      label: 'Agustus 2026',
-      pendapatan: 2940,
-      biaya: 2360,
-      kasMasuk: 2610,
-      kasKeluar: 2210,
-      saldoAwal: 860,
-      tumbuh: null,
-      rincianBiaya: [
-        (nama: 'Trucking', jt: 740),
-        (nama: 'Ocean & air freight', jt: 960),
-        (nama: 'Handling & gudang', jt: 290),
-        (nama: 'Dokumen & bea', jt: 270),
-        (nama: 'Operasional kantor', jt: 100),
-      ],
-    ),
-  ];
-
-  final _tahun = <_Period>[
-    (
-      label: '2026 (berjalan)',
-      pendapatan: 31400,
-      biaya: 24180,
-      kasMasuk: 28900,
-      kasKeluar: 23100,
-      saldoAwal: 740,
-      tumbuh: null,
-      rincianBiaya: [
-        (nama: 'Trucking', jt: 8200),
-        (nama: 'Ocean & air freight', jt: 10400),
-        (nama: 'Handling & gudang', jt: 2900),
-        (nama: 'Dokumen & bea', jt: 1880),
-        (nama: 'Operasional kantor', jt: 800),
-      ],
-    ),
-    (
-      label: '2025',
-      pendapatan: 26480,
-      biaya: 21050,
-      kasMasuk: 25100,
-      kasKeluar: 20400,
-      saldoAwal: 520,
-      tumbuh: null,
-      rincianBiaya: [
-        (nama: 'Trucking', jt: 7100),
-        (nama: 'Ocean & air freight', jt: 9200),
-        (nama: 'Handling & gudang', jt: 2500),
-        (nama: 'Dokumen & bea', jt: 1650),
-        (nama: 'Operasional kantor', jt: 600),
-      ],
-    ),
-  ];
-
-  /// Periode dalam bentuk yang dimengerti backend.
-  String get _periodApi => _tahunan ? 'yearly' : 'monthly';
-
-  List<_Period> get _list => _tahunan ? _tahun : _bulanan;
-  _Period get _p => _list[_idx.clamp(0, _list.length - 1)];
+  ReportPeriodData get _p => _list[_idx.clamp(0, _list.length - 1)];
 
   void _switchMode(bool tahunan) {
     setState(() => (_tahunan = tahunan, _idx = 0));
@@ -200,14 +83,14 @@ class _ReportScreenState extends State<ReportScreen> {
               Text('Export ${_p.label}', style: numStyle(size: 16)),
               const SizedBox(height: 6),
               const Text(
-                  'Berkas dibuat di server lalu dibuka di perangkat ini.',
+                  'Berkas dibuat langsung di perangkat ini tanpa koneksi server.',
                   style: TextStyle(color: AppColors.muted, fontSize: 12.5)),
               const SizedBox(height: 16),
               _exportRow(ctx, IconsaxPlusLinear.document_text, 'PDF',
-                  'Laporan siap cetak'),
+                  'Laporan ringkas siap cetak'),
               const SizedBox(height: 10),
-              _exportRow(ctx, IconsaxPlusLinear.document_download, 'Excel',
-                  'Rincian baris per transaksi'),
+              _exportRow(ctx, IconsaxPlusLinear.document_download, 'CSV (Excel)',
+                  'Tabel laporan & rincian transaksi'),
             ],
           ),
         ),
@@ -215,28 +98,28 @@ class _ReportScreenState extends State<ReportScreen> {
     );
   }
 
-  /// Unduh berkas laporan dari server lalu buka dengan aplikasi bawaan.
+  /// Buat berkas laporan langsung di perangkat lalu buka dengan aplikasi bawaan.
   Future<void> _unduh(String format) async {
     final messenger = ScaffoldMessenger.of(context);
     messenger.showSnackBar(
       SnackBar(content: Text('Menyiapkan berkas $format...')),
     );
-    final ext = format == 'PDF' ? 'pdf' : 'xlsx';
-    final bytes = await ApiClient.instance.download(
-      '/reports/export.$ext',
-      query: {'period': _periodApi},
-    );
-    if (!mounted) return;
-    if (bytes == null) {
-      messenger.showSnackBar(
-        const SnackBar(
-          content: Text(
-              'Gagal mengunduh laporan. Pastikan terhubung server dan peran Anda punya akses Laporan.'),
-        ),
-      );
-      return;
-    }
     try {
+      final isPdf = format == 'PDF';
+      final ext = isPdf ? 'pdf' : 'csv';
+      final company = SettingsRepository.instance.active;
+      final bytes = isPdf
+          ? LocalReportExporter.buildReportPdf(
+              companyName: company.nama,
+              npwp: company.npwp,
+              report: _p,
+            )
+          : LocalReportExporter.buildReportCsv(
+              companyName: company.nama,
+              report: _p,
+              invoices: await FinanceRepository.instance.fetchRawRows(),
+            );
+
       final dir = await getApplicationDocumentsDirectory();
       final stamp = DateTime.now().millisecondsSinceEpoch;
       final file = File('${dir.path}/Laporan-FreightIntel-$stamp.$ext');
@@ -250,7 +133,7 @@ class _ReportScreenState extends State<ReportScreen> {
     } catch (e) {
       if (mounted) {
         messenger.showSnackBar(
-          SnackBar(content: Text('Berkas gagal disimpan: $e')),
+          SnackBar(content: Text('Berkas gagal dibuat: $e')),
         );
       }
     }
@@ -313,15 +196,6 @@ class _ReportScreenState extends State<ReportScreen> {
                 onTap: _openExport,
               ),
             ),
-            if (_denied != null)
-              Expanded(
-                child: AccessDenied(
-                  pesan: _denied!.message,
-                  perluMasukUlang: _denied!.perluMasukUlang,
-                  onCobaLagi: _muat,
-                ),
-              )
-            else
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
@@ -375,10 +249,9 @@ class _ReportScreenState extends State<ReportScreen> {
                   const SizedBox(height: 10),
                   _costBars(p),
                   const SizedBox(height: 16),
-                  DemoNote(
-                      text: _live
-                          ? 'Angka dari server. Berkas export berisi angka yang sama.'
-                          : 'Angka contoh, belum terhubung server.'),
+                  const DemoNote(
+                      text:
+                          'Angka dihitung dari data lokal perangkat. Berkas export memakai data yang sama.'),
                 ],
               ),
             ),
@@ -555,7 +428,15 @@ class _ReportScreenState extends State<ReportScreen> {
         ),
       );
 
-  Widget _costBars(_Period p) {
+  Widget _costBars(ReportPeriodData p) {
+    if (p.rincianBiaya.isEmpty) {
+      return const AppCard(
+        child: Text(
+          'Belum ada catatan biaya pada periode ini.',
+          style: TextStyle(color: AppColors.muted, fontSize: 13),
+        ),
+      );
+    }
     final maks = p.rincianBiaya.fold<int>(1, (m, e) => e.jt > m ? e.jt : m);
     return AppCard(
       padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),

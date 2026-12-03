@@ -1,13 +1,20 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
+import 'package:open_filex/open_filex.dart';
+import 'package:path_provider/path_provider.dart';
 import '../../core/illustrations.dart';
-import '../../core/network/api_client.dart';
+import '../../core/storage/local_database.dart';
+import '../../core/storage/local_session.dart';
 import '../../core/theme/app_theme.dart';
-import '../../core/widgets/access_denied.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/pressable.dart';
 import '../../core/widgets/screen_header.dart';
 import '../auth/login_screen.dart';
+import '../finance/finance_repository.dart';
+import '../shipments/shipment_repository.dart';
 import 'activity_log_screen.dart';
 import 'branches_screen.dart';
 import 'company_screen.dart';
@@ -16,7 +23,7 @@ import 'role_permissions_screen.dart';
 import 'settings_repository.dart';
 import 'users_screen.dart';
 
-/// Pusat pengaturan: perusahaan, cabang, pengguna, izin, custom field, log.
+/// Pusat pengaturan: perusahaan, backup lokal, PIN, pengguna, izin, custom field, log.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
@@ -26,13 +33,11 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final _repo = SettingsRepository.instance;
-  ApiDenied? _denied;
 
   @override
   void initState() {
     super.initState();
-    _repo.syncFromBackend().then((_) {
-      _denied = _repo.lastDenied;
+    _repo.load().then((_) {
       if (mounted) setState(() {});
     });
   }
@@ -41,7 +46,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => screen),
     );
-    if (mounted) setState(() {}); // ringkasan bisa berubah
+    if (mounted) setState(() {});
   }
 
   void _switchCompany() {
@@ -115,41 +120,270 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Future<void> _exportBackup() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final jsonStr = await LocalDatabase.instance.exportBackupJson();
+      final dir = await getApplicationDocumentsDirectory();
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      final file = File('${dir.path}/FreightIntel-Backup-$stamp.json');
+      await file.writeAsString(jsonStr);
+      await Clipboard.setData(ClipboardData(text: jsonStr));
+      await OpenFilex.open(file.path);
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+              'Backup tersimpan di ${file.path} dan disalin ke clipboard.'),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Gagal mengekspor backup: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _restoreBackup() async {
+    final ctrl = TextEditingController();
+    final raw = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: AppColors.surface,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('Pulihkan backup JSON', style: numStyle(size: 16)),
+                const SizedBox(height: 6),
+                const Text(
+                  'Tempel isi berkas backup JSON FreightIntel lokal. Seluruh data saat ini akan digantikan oleh isi backup.',
+                  style: TextStyle(
+                      color: AppColors.muted, fontSize: 12.5, height: 1.4),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: ctrl,
+                  maxLines: 6,
+                  style: const TextStyle(color: AppColors.ink, fontSize: 12.5),
+                  decoration: InputDecoration(
+                    hintText: '{"schema": "freightintel-local-v1", ...}',
+                    filled: true,
+                    fillColor: AppColors.surfaceAlt,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(AppRadii.input),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.lime,
+                    foregroundColor: AppColors.ink,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(AppRadii.pill)),
+                  ),
+                  onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+                  child: const Text('Pulihkan sekarang',
+                      style:
+                          TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    ctrl.dispose();
+    if (raw == null || raw.isEmpty || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await LocalDatabase.instance.importBackupJson(raw);
+      ShipmentRepository.instance.clearCache();
+      FinanceRepository.instance.clearCache();
+      await LocalSession.instance.load();
+      await _repo.load();
+      if (!mounted) return;
+      setState(() {});
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Data backup berhasil dipulihkan.')),
+      );
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Backup gagal dipulihkan: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _configurePin() async {
+    final ctrl = TextEditingController(text: LocalSession.instance.pinCode ?? '');
+    final pin = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: AppColors.surface,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('PIN kunci lokal', style: numStyle(size: 16)),
+                const SizedBox(height: 6),
+                const Text(
+                  'Isi 4–6 angka untuk mengunci layar masuk, atau kosongkan untuk menonaktifkan PIN.',
+                  style: TextStyle(color: AppColors.muted, fontSize: 12.5),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: ctrl,
+                  keyboardType: TextInputType.number,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: 'PIN (opsional)',
+                    filled: true,
+                    fillColor: AppColors.surfaceAlt,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(AppRadii.input),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.lime,
+                    foregroundColor: AppColors.ink,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(AppRadii.pill)),
+                  ),
+                  onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+                  child: const Text('Simpan PIN',
+                      style:
+                          TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    ctrl.dispose();
+    if (pin == null || !mounted) return;
+    await LocalSession.instance.setPin(pin);
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(LocalSession.instance.hasPin
+            ? 'PIN lokal diaktifkan.'
+            : 'PIN lokal dinonaktifkan.'),
+      ),
+    );
+  }
+
+  Future<void> _confirmClearTransactions() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadii.tile)),
+        title: Text('Kosongkan data transaksi?', style: numStyle(size: 16)),
+        content: const Text(
+          'Seluruh shipment, invoice, notifikasi, dan log pada perusahaan aktif akan dihapus agar Anda bisa mulai mencatat dari nol.',
+          style: TextStyle(color: AppColors.inkSoft, fontSize: 13.5, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Batal', style: TextStyle(color: AppColors.muted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Kosongkan',
+                style: TextStyle(
+                    color: AppColors.loss, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await LocalDatabase.instance.clearTransactionalData();
+    ShipmentRepository.instance.clearCache();
+    FinanceRepository.instance.clearCache();
+    await _repo.load();
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Data transaksi dikosongkan. Siap mencatat dari awal.')),
+    );
+  }
+
+  Future<void> _confirmResetSample() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadii.tile)),
+        title: Text('Isi ulang data contoh?', style: numStyle(size: 16)),
+        content: const Text(
+          'Database lokal akan dikembalikan ke data contoh awal (2 perusahaan, 12+ shipment, dan invoice contoh).',
+          style: TextStyle(color: AppColors.inkSoft, fontSize: 13.5, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Batal', style: TextStyle(color: AppColors.muted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Isi ulang',
+                style: TextStyle(
+                    color: AppColors.ink, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await LocalDatabase.instance.resetToSampleData();
+    ShipmentRepository.instance.clearCache();
+    FinanceRepository.instance.clearCache();
+    await _repo.load();
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Data contoh berhasil dipulihkan.')),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = _repo.active;
-    if (_denied != null) {
-      return Scaffold(
-        backgroundColor: AppColors.bg,
-        body: SafeArea(
-          child: Column(
-            children: [
-              const ScreenHeader('Pengaturan'),
-              Expanded(
-                child: AccessDenied(
-                  pesan: _denied!.message,
-                  perluMasukUlang: _denied!.perluMasukUlang,
-                  onCobaLagi: () {
-                    setState(() => _denied = null);
-                    _repo.syncFromBackend().then((_) {
-                      _denied = _repo.lastDenied;
-                      if (mounted) setState(() {});
-                    });
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
     return Scaffold(
       backgroundColor: AppColors.bg,
       body: SafeArea(
         child: Column(
           children: [
             const ScreenHeader('Pengaturan',
-                subtitle: 'Perusahaan, pengguna, dan data'),
+                subtitle: 'Perusahaan, backup lokal, dan akses'),
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
@@ -176,21 +410,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     _row(IconsaxPlusLinear.lock_1, 'Peran & izin',
                         '${kRoles.length} peran bawaan',
                         () => _open(const RolePermissionsScreen())),
+                    _row(IconsaxPlusLinear.shield_tick, 'PIN kunci lokal',
+                        LocalSession.instance.hasPin
+                            ? 'Aktif saat masuk ruang kerja'
+                            : 'Tidak aktif (opsional)',
+                        _configurePin),
                     _row(IconsaxPlusLinear.clock, 'Log aktivitas',
-                        'Login dan perubahan data',
+                        'Riwayat perubahan di perangkat',
                         () => _open(const ActivityLogScreen())),
                   ]),
                   const SizedBox(height: 24),
-                  Text('Data', style: numStyle(size: 15)),
+                  Text('Data & backup lokal', style: numStyle(size: 15)),
                   const SizedBox(height: 10),
                   _group([
                     _row(IconsaxPlusLinear.category, 'Custom field',
                         '${_repo.fields.length} field aktif',
                         () => _open(const CustomFieldsScreen())),
+                    _row(IconsaxPlusLinear.export_1, 'Ekspor backup JSON',
+                        'Simpan salinan seluruh data ke perangkat',
+                        _exportBackup),
+                    _row(IconsaxPlusLinear.import_1, 'Pulihkan backup JSON',
+                        'Impor ulang data dari berkas backup',
+                        _restoreBackup),
+                    _row(IconsaxPlusLinear.trash, 'Kosongkan data transaksi',
+                        'Hapus contoh dan mulai catat dari nol',
+                        _confirmClearTransactions),
+                    _row(IconsaxPlusLinear.refresh_2, 'Isi ulang data contoh',
+                        'Kembalikan dataset bawaan untuk uji coba',
+                        _confirmResetSample),
                   ]),
                   const SizedBox(height: 24),
                   Pressable(
-                    semanticLabel: 'Keluar dari sesi demo',
+                    semanticLabel: 'Kunci atau ganti profil',
                     onTap: () => Navigator.of(context).pushAndRemoveUntil(
                       MaterialPageRoute(builder: (_) => const LoginScreen()),
                       (route) => false,
@@ -209,7 +460,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           Icon(IconsaxPlusLinear.logout,
                               size: 18, color: AppColors.loss),
                           SizedBox(width: 8),
-                          Text('Keluar dari sesi demo',
+                          Text('Kunci / ganti profil',
                               style: TextStyle(
                                   color: AppColors.loss,
                                   fontSize: 14,
@@ -221,7 +472,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const SizedBox(height: 14),
                   const DemoNote(
                       text:
-                          'Perubahan pengaturan tersimpan sementara, hilang saat aplikasi ditutup.'),
+                          'Seluruh data tersimpan permanen secara lokal di perangkat ini tanpa koneksi server.'),
                 ],
               ),
             ),

@@ -3,25 +3,21 @@
 > Read this first. It applies to every AI agent (Claude, GPT, Gemini, etc.) that
 > edits this repo. Context source of truth: [`docs/PRD.md`](docs/PRD.md).
 > Current frontend state: [`docs/FRONTEND.md`](docs/FRONTEND.md) — keep it updated.
-> Current backend state: [`docs/BACKEND.md`](docs/BACKEND.md) — keep it updated.
+> Current local-first architecture: [`docs/LOCAL_ARCHITECTURE.md`](docs/LOCAL_ARCHITECTURE.md) — keep it updated.
 
 ## RULE 0 — Documentation is mandatory
 Any change to the app MUST be reflected in docs **in the same change**:
-- Frontend change → update [`docs/FRONTEND.md`](docs/FRONTEND.md) (what changed, why, new files).
-- Backend / DB change → update [`docs/BACKEND.md`](docs/BACKEND.md).
-- New decision/convention → add it here or in `docs/FRONTEND.md` / `docs/BACKEND.md`.
+- App / DB / UI change → update [`docs/FRONTEND.md`](docs/FRONTEND.md) and [`docs/LOCAL_ARCHITECTURE.md`](docs/LOCAL_ARCHITECTURE.md).
+- New decision/convention → add it here or in `docs/FRONTEND.md`.
 - Append a dated line to the **Changelog** at the bottom of `docs/FRONTEND.md`.
 A change without doc update is unfinished. This is so the next agent (often a
 different AI) understands the app without re-reading all code.
 
 ## Project in one line
-Flutter mobile app (Android/iOS) + NestJS & PostgreSQL backend for Indonesian
-freight-forwarding finance: shipments, revenue/cost, profit, dashboard, AI
-insight. Backend (`backend/`) runs on port `4100` with isolated PostgreSQL 16
-Docker container (`freightintel-postgres` on `127.0.0.1:5439`).
+Flutter mobile app (Android/iOS, **100% local-first SQLite**, tanpa backend/hosting) untuk manajemen keuangan & freight-forwarding: shipments, revenue/cost, profit otomatis, laporan PDF/CSV lokal, backup/restore JSON, dan analitik lokal.
 
 ## Scope right now
-Full-stack connected: Flutter frontend (`app/`) + NestJS & Prisma backend (`backend/` on port `4100`) + isolated PostgreSQL 16 Docker (`freightintel-postgres` on `127.0.0.1:5439`). Repositories use `lib/core/network/api_client.dart` with automatic offline fallback.
+Standalone Local-First (`app/` v2.0.0+3): seluruh data disimpan persisten di SQLite perangkat (`lib/core/storage/local_database.dart`), dihitung oleh `lib/core/analytics/local_analytics_service.dart`, dan diekspor ke PDF/CSV oleh `lib/core/export/local_report_exporter.dart`. Tidak ada panggilan HTTP ke server saat runtime.
 
 ## Hard conventions (do not break)
 - **Language:** UI copy in **Bahasa Indonesia**. (Known debt: some labels still
@@ -145,14 +141,8 @@ Penjelasan lengkap di `app/DESIGN.md`. Yang paling sering dilanggar agent:
 
 ## Jebakan integrasi app <-> backend (baru, 2026-11-13)
 
-- **Fallback offline itu diam.** Endpoint salah, header hilang, atau server mati
-  terlihat **sama persis** dengan kondisi normal: app tetap menampilkan angka
-  yang masuk akal. Dua bug pernah lolos lama karena ini. Kalau mengubah
-  repository atau endpoint, **buktikan** dengan membandingkan angka di layar
-  terhadap `curl` ke endpoint yang sama - jangan percaya "kelihatan jalan".
-- **Dashboard menampilkan penanda** "Angka contoh, belum terhubung server"
-  saat `ApiClient.lastCallOnline == false`. Jangan dihapus; itu yang membuat
-  salah sambung terlihat.
+- **`XDG_CONFIG_HOME=/tmp` & `--no-pub` saat test offline.** Di lingkungan sandbox dengan `~/.config` read-only atau tanpa internet, jalankan `XDG_CONFIG_HOME=/tmp flutter test --no-pub` dan `dart analyze lib test`. Hook `sqlite3` di `pubspec.yaml` sudah disetel `source: system` (`name_linux: /lib64/libsqlite3.so.0`) agar `flutter test` memakai `libsqlite3.so.0` sistem tanpa mengunduh biner dari GitHub.
+- **Setiap write SQLite wajib panggil `LocalDatabase.instance.notifyChanged()`.** Tanpa itu, layar Dashboard/Shipments/Finance/Reports/Insight tidak otomatis menyegarkan angka saat pengguna menambah transaksi atau memulihkan backup.
 - **Sumber kebenaran path = `docs/BACKEND.md` + log boot NestJS**
   (`grep "Mapped {" ` pada log). Pernah terjadi app memanggil
   `/dashboard/summary` yang tidak pernah ada.

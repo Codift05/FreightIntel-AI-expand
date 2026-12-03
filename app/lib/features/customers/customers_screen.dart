@@ -1,9 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 import 'package:skeletonizer/skeletonizer.dart';
-import '../../core/network/api_client.dart';
 import '../../core/theme/app_theme.dart';
-import '../../core/widgets/access_denied.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/pressable.dart';
 import '../../core/widgets/screen_header.dart';
@@ -23,7 +21,6 @@ enum _Sort { laba, pendapatan, margin }
 class _CustomersScreenState extends State<CustomersScreen> {
   List<Customer> _all = const [];
   bool _loading = true;
-  ApiDenied? _denied;
   String _query = '';
   _Sort _sort = _Sort.laba;
 
@@ -31,7 +28,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
   void initState() {
     super.initState();
     CustomerRepository.instance.fetch().then((v) {
-      _denied = CustomerRepository.instance.lastDenied;
       if (mounted) setState(() => (_all = v, _loading = false));
     });
   }
@@ -65,14 +61,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
     recent: [],
   );
 
-  void _muatUlang() {
-    setState(() => (_loading = true, _denied = null));
-    CustomerRepository.instance.fetch().then((v) {
-      _denied = CustomerRepository.instance.lastDenied;
-      if (mounted) setState(() => (_all = v, _loading = false));
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
     final rows = _loading ? List.filled(4, _ghost) : _rows;
@@ -83,15 +71,6 @@ class _CustomersScreenState extends State<CustomersScreen> {
         child: Column(
           children: [
             const ScreenHeader('Customer', subtitle: 'Analisis per pelanggan'),
-            if (_denied != null)
-              Expanded(
-                child: AccessDenied(
-                  pesan: _denied!.message,
-                  perluMasukUlang: _denied!.perluMasukUlang,
-                  onCobaLagi: _muatUlang,
-                ),
-              )
-            else
             Expanded(
               child: Skeletonizer(
                 enabled: _loading,
@@ -120,7 +99,9 @@ class _CustomersScreenState extends State<CustomersScreen> {
                           child: _row(rows[i], i + 1),
                         ),
                     const SizedBox(height: 4),
-                    const DemoNote(),
+                    const DemoNote(
+                      text: 'Dihitung otomatis dari data shipment & pemasukan lokal.',
+                    ),
                   ],
                 ),
               ),

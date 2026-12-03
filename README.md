@@ -1,51 +1,39 @@
 # FreightIntel AI
 
-Aplikasi **mobile (Flutter)** manajemen keuangan & operasional untuk perusahaan **freight forwarding** Indonesia — pencatatan shipment, biaya, **profit otomatis**, pelaporan, dan intelijen bisnis berbasis analitik.
+Aplikasi **mobile native (Flutter)** untuk manajemen keuangan, arus kas, pengiriman barang (**freight forwarding**), perhitungan laba-rugi otomatis, laporan PDF/CSV, dan analitik bisnis — berjalan **100% lokal di perangkat (offline-first)** tanpa backend maupun biaya hosting.
 
-> Dokumen lengkap (PRD, RAB, brand kit, infra) bersifat **internal** dan disimpan terpisah — tidak termasuk dalam repository ini.
+## Dokumentasi Lengkap
+- [`docs/LOCAL_ARCHITECTURE.md`](docs/LOCAL_ARCHITECTURE.md) — **Arsitektur Local-First Native v2.0.0+3** (skema 10 tabel SQLite, alur analitik, generator PDF/CSV, backup & restore JSON, panduan modifikasi).
+- [`docs/FRONTEND.md`](docs/FRONTEND.md) — Peta layar, status fitur, dan changelog perubahan frontend.
+- [`app/DESIGN.md`](app/DESIGN.md) — Panduan design system, warna, tipografi, dan komponen UI.
+- [`AGENTS.md`](AGENTS.md) — Konvensi & aturan pengembangan proyek.
 
-## Teknologi
+## Teknologi (`app/`)
 | Lapisan | Teknologi |
 |---|---|
-| Mobile | **Flutter (Dart)** — Android & iOS |
-| Backend | Node.js + **NestJS** + **Prisma** *(menyusul)* |
-| Database | **PostgreSQL** |
-| Hosting | VPS self-host (**Docker Compose**) |
+| UI Framework | **Flutter (Dart)**, Material 3, font lokal **Onest** |
+| Database Lokal | **SQLite** (`sqflite` di Android/iOS, `sqflite_common_ffi` di test) |
+| Ekspor Laporan | Generator **PDF 1.4** & **CSV UTF-8 BOM** murni Dart (`path_provider` + `open_filex`) |
+| Backup & Keamanan | Ekspor/Impor Backup **JSON** (`freightintel-local-v1`) + **PIN kunci lokal** opsional |
 
-Isolasi antar-perusahaan lewat filter `company_id`. Intelijen/AI dibangun dari analitik & statistik atas data sendiri (tanpa API LLM berbayar).
+## Fitur Utama
+- **Dashboard & Tren 6 Bulan:** Laba bersih, pendapatan, biaya, piutang, hutang untuk periode Harian, Bulanan, dan Tahunan, plus grafik tren interaktif.
+- **Manajemen Shipments & P&L Otomatis:** Daftar & detail pengiriman lengkap dengan kalkulasi laba-rugi otomatis dari invoice yang terhubung.
+- **Keuangan & Cicilan:** Pencatatan pemasukan & biaya multi-mata uang (`IDR`/`USD`/`SGD`), pelunasan bertahap (`UNPAID` → `PARTIAL` → `PAID`), serta simulasi scan invoice.
+- **Laporan & Ekspor Offline:** Laporan Laba Rugi, Arus Kas, dan Biaya per Kategori dengan ekspor langsung ke **PDF** dan **CSV (Excel)**.
+- **Analitik Lokal:** Peringkat Customer, perbandingan tarif & performa Vendor, Insight & Tanya Data berbasis data perangkat.
+- **Pengaturan & Backup:** Multi-perusahaan lokal terisolasi, cabang, pengguna, matriks izin peran, custom field, log aktivitas, ekspor/pulihkan backup JSON, serta opsi kosongkan data untuk mulai mencatat dari nol.
 
-## Struktur
-```
-app/                      # Aplikasi Flutter
-  lib/
-    core/theme/           # tema & palet brand (navy #16365C, green #17A55B)
-    core/widgets/         # komponen bersama (logo, dll)
-    features/
-      auth/               # login
-      home/               # shell + bottom navigation
-      dashboard/          # ringkasan keuangan
-      shipments/          # daftar shipment
-      finance/            # invoice & tiles
-      insight/            # analitik (menyusul)
-```
-
-## Menjalankan (frontend)
+## Menjalankan & Menguji
 ```bash
 cd app
-flutter pub get
-flutter run                 # di emulator / HP
-# atau preview di browser:
-flutter build web && (cd build/web && python3 -m http.server 8099)
+flutter pub get --offline
+dart analyze lib test
+XDG_CONFIG_HOME=/tmp flutter test --no-pub
+flutter run
+# Build APK rilis Android:
+flutter build apk --release
 ```
-
-## Status
-**Tahap 1 — Frontend scaffold.** Login, dashboard, shipments, finance, insight (masih memakai data contoh, belum terhubung backend).
-
-### Roadmap tahap
-1. Fondasi & nilai inti — Auth, Shipment, Revenue, Cost, Profit, Dashboard
-2. Keuangan & operasional — pembayaran/cicilan, multi-mata uang, laporan, notifikasi
-3. Enterprise — multi-perusahaan, RBAC, custom field, analytics
-4. Intelijen — analitik bisnis, forecasting, OCR invoice
 
 ---
 © FreightIntel AI

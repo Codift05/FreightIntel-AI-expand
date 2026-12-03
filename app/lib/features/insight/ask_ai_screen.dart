@@ -2,77 +2,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
-import '../../core/network/api_client.dart';
+import '../../core/analytics/local_analytics_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/pressable.dart';
 
 typedef _Msg = ({String text, bool me});
 
-/// Jawaban contoh. Kunci = kata yang dicari di pertanyaan (huruf kecil).
-/// Belum ada backend: ini bukan model AI, hanya pencocokan kata.
-const _canned = <({List<String> keys, String answer})>[
-  (
-    keys: ['margin', 'turun', 'tokyo'],
-    answer:
-        'Margin rute Jakarta → Tokyo turun 6 poin (dari 22% ke 16%) dalam 2 bulan.\n\n'
-        'Penyebabnya biaya trucking naik 18% sementara tarif jual ke customer belum disesuaikan. '
-        'Kalau tarif dinaikkan 5%, margin balik ke sekitar 20%.',
-  ),
-  (
-    keys: ['rute', 'untung', 'paling'],
-    answer:
-        'Tiga rute dengan laba terbesar bulan ini:\n\n'
-        '1. Surabaya → Singapura · Rp 96 jt (margin 24%)\n'
-        '2. Jakarta → Shanghai · Rp 71 jt (margin 19%)\n'
-        '3. Belawan → Port Klang · Rp 54 jt (margin 18%)\n\n'
-        'Jakarta → Tokyo volumenya paling besar, tapi marginnya paling tipis.',
-  ),
-  (
-    keys: ['piutang', 'tagih', 'invoice', 'jatuh tempo'],
-    answer:
-        'Ada 2 invoice lewat jatuh tempo, total Rp 130 jt:\n\n'
-        '• INV/2610/009 · PT Sinar Abadi · telat 12 hari · Rp 78 jt\n'
-        '• INV/2609/008 · CV Harum Jaya · telat 21 hari · Rp 52 jt\n\n'
-        'Total piutang berjalan Rp 412 jt, 68% di antaranya belum jatuh tempo.',
-  ),
-  (
-    keys: ['biaya', 'trucking', 'naik', 'vendor'],
-    answer:
-        'Biaya terbesar bulan ini: trucking Rp 92 jt (naik 18%), handling Rp 61 jt, '
-        'dokumen & bea Rp 38 jt.\n\n'
-        'Kenaikan trucking datang dari CV Mitra Laut yang tarifnya 12% di atas rata-rata vendor sejenis.',
-  ),
-  (
-    keys: ['prediksi', 'bulan depan', 'forecast', 'proyeksi'],
-    answer:
-        'Prediksi laba bulan depan Rp 820 jt (naik 4%), dengan rentang Rp 760–880 jt.\n\n'
-        'Dihitung dari tren 6 bulan terakhir dan 34 shipment yang sudah terjadwal.',
-  ),
-  (
-    keys: ['profit', 'laba', 'bulan ini', 'performa'],
-    answer:
-        'Laba bulan ini Rp 790 jt dari 128 shipment, naik 12% dibanding bulan lalu.\n\n'
-        'Pendapatan Rp 3,4 M, biaya Rp 2,6 M. Margin rata-rata 23%.',
-  ),
-];
-
 const _suggestions = [
-  'Kenapa margin turun?',
-  'Rute mana paling untung?',
-  'Piutang yang lewat jatuh tempo?',
-  'Prediksi bulan depan',
+  'Customer mana paling untung?',
+  'Vendor mana biaya paling besar?',
+  'Piutang dan hutang saat ini?',
+  'Prediksi laba bulan depan',
 ];
 
-String _answerFor(String q) {
-  final t = q.toLowerCase();
-  for (final c in _canned) {
-    if (c.keys.any(t.contains)) return c.answer;
-  }
-  return 'Pertanyaan itu belum bisa dijawab dari data demo.\n\n'
-      'Coba tanya soal margin, rute, piutang, biaya, atau prediksi bulan depan.';
-}
-
-/// Chat Tanya AI (FR-AI-04). Jawaban masih contoh dari data demo.
+/// Chat Tanya Data Lokal (FR-AI-04). Dihitung langsung dari SQLite perangkat.
 class AskAiScreen extends StatefulWidget {
   const AskAiScreen({super.key});
 
@@ -117,15 +60,7 @@ class _AskAiScreenState extends State<AskAiScreen> {
     });
     _toBottom();
 
-    final res = await ApiClient.instance
-        .post('/insights/ask', body: {'question': text});
-    String reply;
-    if (res is Map<String, dynamic> && res['answer'] is String) {
-      reply = res['answer'] as String;
-    } else {
-      await Future.delayed(const Duration(milliseconds: 550));
-      reply = _answerFor(text);
-    }
+    final reply = await LocalAnalyticsService.instance.answerQuestion(text);
     if (!mounted) return;
     setState(() {
       _msgs.add((text: reply, me: false));
@@ -179,8 +114,8 @@ class _AskAiScreenState extends State<AskAiScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Tanya AI', style: numStyle(size: 18)),
-                  const Text('Jawaban dari data demo',
+                  Text('Tanya Data', style: numStyle(size: 18)),
+                  const Text('Ringkasan langsung dari penyimpanan lokal',
                       style:
                           TextStyle(color: AppColors.muted, fontSize: 12)),
                 ],

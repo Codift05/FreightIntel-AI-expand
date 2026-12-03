@@ -59,7 +59,7 @@ class _EditShipmentScreenState extends State<EditShipmentScreen> {
     setState(() => (_status = s, _berubah = true));
   }
 
-  void _simpan() {
+  Future<void> _simpan() async {
     final updated = widget.shipment.copyWith(
       client: _client.text.trim(),
       route: '${_asal.text.trim()} → ${_tujuan.text.trim()}',
@@ -70,7 +70,8 @@ class _EditShipmentScreenState extends State<EditShipmentScreen> {
       etd: _etd.text.trim(),
       eta: _eta.text.trim(),
     );
-    ShipmentRepository.instance.update(updated);
+    await ShipmentRepository.instance.update(updated);
+    if (!mounted) return;
     Navigator.of(context).pop(updated);
   }
 

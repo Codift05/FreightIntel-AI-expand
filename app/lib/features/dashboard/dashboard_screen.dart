@@ -1,8 +1,11 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
+import '../../core/analytics/local_analytics_service.dart';
 import '../../core/illustrations.dart';
-import '../../core/network/api_client.dart';
+import '../../core/storage/local_database.dart';
+import '../../core/storage/local_session.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/mode_icon.dart';
@@ -21,8 +24,6 @@ typedef _PData = ({
   String profit,
   String profitFull,
   String sub,
-  // Persentase pertumbuhan. null = tidak ada pembanding, badge disembunyikan.
-  // Tidak pernah diisi angka patokan (lihat AGENTS.md: dilarang angka karangan).
   String? pl,
   bool plUp,
   String? revDelta,
@@ -51,176 +52,155 @@ class _DashboardScreenState extends State<DashboardScreen> {
   final _pc = PageController(initialPage: 1);
   static const _labels = ['Harian', 'Bulanan', 'Tahunan'];
 
-  final List<_PData> _periods = List.of(_defaultPeriods);
-  Shipment _featured = _defaultFeatured;
+  List<_PData> _periods = _emptyPeriods();
+  List<TrendMonthPoint> _trend = const [];
+  Shipment? _featured;
+  bool _isStarterData = true;
 
-  static const _defaultFeatured = Shipment(
-    'FI-2610-03E8',
-    'PT Garuda Trading',
-    'Jakarta → Rotterdam',
-    'Ocean Freight',
-    'Rp 80 jt',
-    'Rp 20 jt',
-    true,
-    'Booking',
-  );
+  static List<_PData> _emptyPeriods() {
+    final now = DateTime.now();
+    return [
+      _buildEmptyPeriod('Harian', LocalAnalyticsService.formatDayMonthYear(now),
+          'Laba bersih hari ini', 'vs kemarin'),
+      _buildEmptyPeriod('Bulanan', LocalAnalyticsService.formatMonthYear(now),
+          'Laba bersih bulan ini', 'vs bulan lalu'),
+      _buildEmptyPeriod(
+          'Tahunan', 'Tahun ${now.year}', 'Laba bersih tahun ini', 'vs tahun lalu'),
+    ];
+  }
 
-  static const List<_PData> _defaultPeriods = [
-    (
-      name: 'Harian',
-      dateLabel: '9 Nov 2026',
-      hero: 'Laba bersih hari ini',
-      profit: 'Rp 26 jt',
-      profitFull: 'Rp 26.450.000',
-      sub: 'Margin 23,1% · 18 shipment',
-      pl: null,
-      plUp: true,
-      revDelta: null,
-      revUp: true,
-      costDelta: null,
-      costUp: true,
-      deltaNote: 'vs periode lalu',
-      rev: 'Rp 112',
-      revU: 'jt',
-      cost: 'Rp 86',
-      costU: 'jt',
-      piu: 'Rp 48',
-      piuU: 'jt',
-      hut: 'Rp 120',
-      hutU: 'jt',
-    ),
-    (
-      name: 'Bulanan',
-      dateLabel: 'November 2026',
-      hero: 'Laba bersih bulan ini',
-      profit: 'Rp 789 jt',
-      profitFull: 'Rp 789.300.000',
-      sub: 'Margin 24,6% · 128 shipment',
-      pl: null,
-      plUp: true,
-      revDelta: null,
-      revUp: true,
-      costDelta: null,
-      costUp: true,
-      deltaNote: 'vs periode lalu',
-      rev: 'Rp 3,2',
-      revU: 'M',
-      cost: 'Rp 2,4',
-      costU: 'M',
-      piu: 'Rp 636',
-      piuU: 'jt',
-      hut: 'Rp 1,8',
-      hutU: 'M',
-    ),
-    (
-      name: 'Tahunan',
-      dateLabel: 'Tahun 2026',
-      hero: 'Laba bersih tahun ini',
-      profit: 'Rp 9,2 M',
-      profitFull: 'Rp 9.214.000.000',
-      sub: 'Margin 25,3% · 214 shipment',
-      pl: null,
-      plUp: true,
-      revDelta: null,
-      revUp: true,
-      costDelta: null,
-      costUp: true,
-      deltaNote: 'vs periode lalu',
-      rev: 'Rp 38',
-      revU: 'M',
-      cost: 'Rp 28',
-      costU: 'M',
-      piu: 'Rp 7,1',
-      piuU: 'M',
-      hut: 'Rp 4,2',
-      hutU: 'M',
-    ),
-  ];
+  static _PData _buildEmptyPeriod(
+    String name,
+    String dateLabel,
+    String hero,
+    String deltaNote,
+  ) =>
+      (
+        name: name,
+        dateLabel: dateLabel,
+        hero: hero,
+        profit: 'Rp 0 jt',
+        profitFull: 'Rp 0',
+        sub: 'Margin 0,0% · 0 shipment',
+        pl: null,
+        plUp: true,
+        revDelta: null,
+        revUp: true,
+        costDelta: null,
+        costUp: true,
+        deltaNote: deltaNote,
+        rev: 'Rp 0',
+        revU: 'jt',
+        cost: 'Rp 0',
+        costU: 'jt',
+        piu: 'Rp 0',
+        piuU: 'jt',
+        hut: 'Rp 0',
+        hutU: 'jt',
+      );
 
   @override
   void initState() {
     super.initState();
-    _loadLiveSummary();
+    LocalDatabase.instance.changeTick.addListener(_onDataChanged);
+    _loadLocalSummary();
   }
 
-  /// Format persen untuk badge. null tetap null supaya badge disembunyikan,
-  /// bukan ditampilkan sebagai "0%" yang menyesatkan.
-  static String? _pct(dynamic v) {
-    if (v is! num) return null;
+  void _onDataChanged() {
+    if (mounted) _loadLocalSummary();
+  }
+
+  static String? _pct(double? v) {
+    if (v == null) return null;
     return '${v.abs().toStringAsFixed(1).replaceAll('.', ',')}%';
   }
 
-  /// Periode UI -> nilai yang dimengerti backend (`daily|monthly|yearly`).
-  static const _periodApi = ['daily', 'monthly', 'yearly'];
-
-  /// false = angka yang tampil berasal dari data contoh, bukan server.
-  bool _live = false;
-
-  Future<void> _loadLiveSummary() async {
-    // Muat ketiga periode sekaligus supaya swipe Harian/Bulanan/Tahunan
-    // menampilkan angka server, bukan hanya Bulanan.
-    for (var i = 0; i < _periodApi.length; i++) {
-      await _loadPeriod(i);
+  static (String val, String unit) _fmtStat(int jt) {
+    final neg = jt < 0 ? '-' : '';
+    final abs = jt.abs();
+    if (abs >= 1000) {
+      final m = (abs / 1000).toStringAsFixed(1).replaceAll('.', ',');
+      return ('${neg}Rp $m', 'M');
     }
-    if (mounted) setState(() => _live = ApiClient.instance.lastCallOnline);
+    return ('${neg}Rp $abs', 'jt');
   }
 
-  Future<void> _loadPeriod(int idx) async {
-    final res = await ApiClient.instance
-        .get('/dashboard', query: {'period': _periodApi[idx]});
-    if (!mounted || res is! Map<String, dynamic>) return;
-    final kpis = res['metrics'];
-    final feat = res['featuredShipment'];
+  static String _fmtCompact(int jt) {
+    final neg = jt < 0 ? '-' : '';
+    final abs = jt.abs();
+    if (abs >= 1000) {
+      return '${neg}Rp ${(abs / 1000).toStringAsFixed(1).replaceAll('.', ',')} M';
+    }
+    return '${neg}Rp $abs jt';
+  }
+
+  static String _fmtFull(int jt) {
+    if (jt == 0) return 'Rp 0';
+    final neg = jt < 0 ? '-' : '';
+    final raw = (jt.abs() * 1000000).toString();
+    final buf = StringBuffer();
+    for (var i = 0; i < raw.length; i++) {
+      if (i > 0 && (raw.length - i) % 3 == 0) buf.write('.');
+      buf.write(raw[i]);
+    }
+    return '${neg}Rp $buf';
+  }
+
+  Future<void> _loadLocalSummary() async {
+    final snap = await LocalAnalyticsService.instance.computeDashboard();
+    if (!mounted) return;
+
+    const meta = [
+      (name: 'Harian', hero: 'Laba bersih hari ini'),
+      (name: 'Bulanan', hero: 'Laba bersih bulan ini'),
+      (name: 'Tahunan', hero: 'Laba bersih tahun ini'),
+    ];
+
+    final next = <_PData>[];
+    for (var i = 0; i < snap.periods.length; i++) {
+      final m = snap.periods[i];
+      final rev = _fmtStat(m.revenueJt);
+      final cost = _fmtStat(m.costJt);
+      final piu = _fmtStat(m.receivablesJt);
+      final hut = _fmtStat(m.payablesJt);
+      final marginStr = m.marginPct.toStringAsFixed(1).replaceAll('.', ',');
+
+      next.add((
+        name: meta[i].name,
+        dateLabel: m.dateLabel,
+        hero: meta[i].hero,
+        profit: _fmtCompact(m.profitJt),
+        profitFull: _fmtFull(m.profitJt),
+        sub: 'Margin $marginStr% · ${m.shipmentCount} shipment',
+        pl: _pct(m.profitGrowthPct),
+        plUp: (m.profitGrowthPct ?? 0) >= 0,
+        revDelta: _pct(m.revenueGrowthPct),
+        revUp: (m.revenueGrowthPct ?? 0) >= 0,
+        costDelta: null,
+        costUp: true,
+        deltaNote: 'vs ${m.comparedTo}',
+        rev: rev.$1,
+        revU: rev.$2,
+        cost: cost.$1,
+        costU: cost.$2,
+        piu: piu.$1,
+        piuU: piu.$2,
+        hut: hut.$1,
+        hutU: hut.$2,
+      ));
+    }
+
     setState(() {
-      if (feat is Map<String, dynamic>) {
-        _featured = Shipment.fromJson(feat);
-      }
-      if (kpis is Map<String, dynamic>) {
-        final base = _periods[idx];
-        final netJt = (kpis['profitJt'] as num?)?.toInt() ?? 789;
-        final revJt = (kpis['revenueJt'] as num?)?.toInt() ?? 3200;
-        final costJt = (kpis['costJt'] as num?)?.toInt() ?? 2400;
-        final arJt = (kpis['receivablesJt'] as num?)?.toInt() ?? 636;
-        final apJt = (kpis['payablesJt'] as num?)?.toInt() ?? 1800;
-        final margin = (kpis['marginPct'] as num?)?.toDouble() ?? 24.6;
-        final activeShp =
-            (res['activeShipmentsCount'] as num?)?.toInt() ?? 20;
-        _periods[idx] = (
-          name: base.name,
-          dateLabel: base.dateLabel,
-          hero: base.hero,
-          profit: 'Rp $netJt jt',
-          profitFull: 'Rp ${netJt * 1000}.000',
-          sub:
-              'Margin ${margin.toStringAsFixed(1).replaceAll('.', ',')}% · $activeShp shipment',
-          pl: _pct(kpis['profitGrowthPct']),
-          plUp: ((kpis['profitGrowthPct'] as num?) ?? 0) >= 0,
-          revDelta: _pct(kpis['revenueGrowthPct']),
-          revUp: ((kpis['revenueGrowthPct'] as num?) ?? 0) >= 0,
-          costDelta: null,
-          costUp: true,
-          deltaNote: 'vs ${res['metrics']['comparedTo'] ?? 'periode lalu'}',
-          rev: revJt >= 1000
-              ? 'Rp ${(revJt / 1000).toStringAsFixed(1).replaceAll('.', ',')}'
-              : 'Rp $revJt',
-          revU: revJt >= 1000 ? 'M' : 'jt',
-          cost: costJt >= 1000
-              ? 'Rp ${(costJt / 1000).toStringAsFixed(1).replaceAll('.', ',')}'
-              : 'Rp $costJt',
-          costU: costJt >= 1000 ? 'M' : 'jt',
-          piu: 'Rp $arJt',
-          piuU: 'jt',
-          hut: apJt >= 1000
-              ? 'Rp ${(apJt / 1000).toStringAsFixed(1).replaceAll('.', ',')}'
-              : 'Rp $apJt',
-          hutU: apJt >= 1000 ? 'M' : 'jt',
-        );
-      }
+      _periods = next;
+      _trend = snap.trend;
+      _featured = snap.featuredShipment;
+      _isStarterData = snap.isStarterData;
     });
   }
 
   @override
   void dispose() {
+    LocalDatabase.instance.changeTick.removeListener(_onDataChanged);
     _pc.dispose();
     super.dispose();
   }
@@ -255,12 +235,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                            '${ApiClient.instance.userRole ?? 'Owner'} · ${SettingsRepository.instance.active.nama}',
-                            style: numStyle(size: 15)),
+                          '${LocalSession.instance.userName} · ${SettingsRepository.instance.active.nama}',
+                          style: numStyle(size: 15),
+                        ),
                         const SizedBox(height: 2),
-                        const Text('Sesi aktif',
-                            style: TextStyle(
-                                color: AppColors.muted, fontSize: 12.5)),
+                        const Text(
+                          'Penyimpanan lokal perangkat',
+                          style: TextStyle(color: AppColors.muted, fontSize: 12.5),
+                        ),
                       ],
                     ),
                   ),
@@ -272,10 +254,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 onTap: () async {
                   Navigator.of(ctx).pop();
                   await Navigator.of(context).push(
-                    MaterialPageRoute(
-                        builder: (_) => const SettingsScreen()),
+                    MaterialPageRoute(builder: (_) => const SettingsScreen()),
                   );
-                  if (mounted) _loadLiveSummary();
+                  if (mounted) _loadLocalSummary();
                 },
                 child: Container(
                   padding: const EdgeInsets.symmetric(
@@ -300,7 +281,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                     fontWeight: FontWeight.w700)),
                             SizedBox(height: 2),
                             Text(
-                                'Perusahaan, cabang, pengguna, custom field',
+                                'Perusahaan, backup JSON, pengguna, PIN lokal',
                                 style: TextStyle(
                                     color: AppColors.muted, fontSize: 11.5)),
                           ],
@@ -329,7 +310,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   );
                 },
                 icon: const Icon(IconsaxPlusLinear.logout, size: 18),
-                label: const Text('Keluar dari sesi demo',
+                label: const Text('Kunci / ganti profil',
                     style:
                         TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
               ),
@@ -354,8 +335,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           const SizedBox(height: 16),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: _PeriodChips(
-                controller: _pc, items: _labels, onTap: _goto),
+            child: _PeriodChips(controller: _pc, items: _labels, onTap: _goto),
           ),
           const SizedBox(height: 14),
           Expanded(
@@ -363,8 +343,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
               controller: _pc,
               allowImplicitScrolling: true,
               itemCount: _periods.length,
-              itemBuilder: (_, i) =>
-                  _PeriodPage(_periods[i], featured: _featured),
+              itemBuilder: (_, i) => _PeriodPage(
+                _periods[i],
+                trend: _trend,
+                featured: _featured,
+                isStarterData: _isStarterData,
+              ),
             ),
           ),
         ],
@@ -372,7 +356,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  /// Header 1 baris gaya Reference Design ("Hello, Jonathan!" + lonceng + avatar).
   Widget _header(BuildContext context) => Row(
         children: [
           Expanded(
@@ -389,31 +372,33 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       const TextSpan(text: 'Halo, '),
                       TextSpan(
                         text:
-                            '${ApiClient.instance.userName?.split(' ').first ?? 'Owner'}!',
+                            '${LocalSession.instance.userName.split(' ').first}!',
                         style: numStyle(size: 20),
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 2),
-                if (_live)
-                  const Text('Ringkasan keuangan kargo',
-                      style: TextStyle(color: AppColors.muted, fontSize: 12.5))
-                else
-                  Row(
-                    children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: const BoxDecoration(
-                            color: AppColors.warning, shape: BoxShape.circle),
+                Row(
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: _isStarterData ? AppColors.warning : AppColors.green,
+                        shape: BoxShape.circle,
                       ),
-                      const SizedBox(width: 6),
-                      const Text('Angka contoh, belum terhubung server',
-                          style: TextStyle(
-                              color: AppColors.muted, fontSize: 12.5)),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      _isStarterData
+                          ? 'Data contoh awal · Tersimpan lokal'
+                          : 'Data lokal · ${SettingsRepository.instance.active.nama}',
+                      style:
+                          const TextStyle(color: AppColors.muted, fontSize: 12.5),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -429,38 +414,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 color: AppColors.surface,
                 shape: BoxShape.circle,
               ),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  const Icon(IconsaxPlusLinear.notification,
-                      color: AppColors.ink, size: 21),
-                  Positioned(
-                    right: 10,
-                    top: 10,
-                    child: Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                          color: AppColors.loss,
-                          shape: BoxShape.circle,
-                          border:
-                              Border.all(color: AppColors.surface, width: 1.5)),
-                    ),
-                  ),
-                ],
-              ),
+              child: const Icon(IconsaxPlusLinear.notification,
+                  color: AppColors.ink, size: 21),
             ),
           ),
           const SizedBox(width: 10),
           Pressable(
-            semanticLabel: 'Menu akun & keluar',
+            semanticLabel: 'Menu akun & pengaturan',
             onTap: () => _openProfileSheet(context),
             child: Container(
               width: 42,
               height: 42,
               clipBehavior: Clip.antiAlias,
-              // Tanpa border putih: di atas bg abu #EFF1F3 cincin putih terbaca
-              // sebagai halo yang janggal. Latar aset = greenSoft, jadi menyatu.
               decoration: const BoxDecoration(
                 color: AppColors.greenSoft,
                 shape: BoxShape.circle,
@@ -472,11 +437,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
       );
 }
 
-/// Konten satu periode. Di-keep-alive agar swipe balik tak rebuild (anti-lag).
 class _PeriodPage extends StatefulWidget {
   final _PData p;
-  final Shipment featured;
-  const _PeriodPage(this.p, {required this.featured});
+  final List<TrendMonthPoint> trend;
+  final Shipment? featured;
+  final bool isStarterData;
+
+  const _PeriodPage(
+    this.p, {
+    required this.trend,
+    required this.featured,
+    required this.isStarterData,
+  });
+
   @override
   State<_PeriodPage> createState() => _PeriodPageState();
 }
@@ -550,47 +523,57 @@ class _PeriodPageState extends State<_PeriodPage>
           ],
         ),
         const SizedBox(height: 16),
-        const _InteractiveTrendCard(),
+        _InteractiveTrendCard(points: widget.trend),
         const SizedBox(height: 18),
-        Row(
-          children: [
-            Expanded(
-                child: Text('Sorotan Pengiriman', style: numStyle(size: 16))),
-            Pressable(
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                    builder: (_) => ShipmentDetailScreen(feat)),
+        if (feat != null) ...[
+          Row(
+            children: [
+              Expanded(
+                  child: Text('Sorotan Pengiriman', style: numStyle(size: 16))),
+              Pressable(
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                      builder: (_) => ShipmentDetailScreen(feat)),
+                ),
+                child: const Text('Lihat detail',
+                    style: TextStyle(
+                        color: AppColors.inkSoft,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600)),
               ),
-              child: const Text('Lihat detail',
-                  style: TextStyle(
-                      color: AppColors.inkSoft,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        _FeaturedShipmentNote(
-          shipment: feat,
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => ShipmentDetailScreen(feat)),
+            ],
           ),
+          const SizedBox(height: 10),
+          _FeaturedShipmentNote(
+            shipment: feat,
+            dateLabel: p.dateLabel,
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => ShipmentDetailScreen(feat)),
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
+        Text(
+          widget.isStarterData
+              ? 'Masih memuat data contoh awal. Anda dapat mengosongkannya di Pengaturan.'
+              : 'Seluruh angka dihitung dari catatan lokal di perangkat ini.',
+          style: const TextStyle(color: AppColors.muted, fontSize: 12),
         ),
-        const SizedBox(height: 14),
-        const Text('Angka contoh, belum terhubung data.',
-            style: TextStyle(color: AppColors.muted, fontSize: 12)),
       ],
     );
   }
 }
 
-/// Kartu berita/sorotan bawah Dashboard mengikuti "Recent Market News" di
-/// layar tengah Reference Design.
 class _FeaturedShipmentNote extends StatelessWidget {
   final Shipment shipment;
+  final String dateLabel;
   final VoidCallback onTap;
 
-  const _FeaturedShipmentNote({required this.shipment, required this.onTap});
+  const _FeaturedShipmentNote({
+    required this.shipment,
+    required this.dateLabel,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -634,8 +617,8 @@ class _FeaturedShipmentNote extends StatelessWidget {
           ),
           Row(
             children: [
-              const Text('9 Nov 2026',
-                  style: TextStyle(
+              Text(dateLabel,
+                  style: const TextStyle(
                       color: AppColors.muted,
                       fontSize: 12,
                       fontWeight: FontWeight.w500)),
@@ -653,7 +636,6 @@ class _FeaturedShipmentNote extends StatelessWidget {
   }
 }
 
-/// Segmented control periode tanpa track dengan pill aktif gelap mengikuti swipe.
 class _PeriodChips extends StatelessWidget {
   final PageController controller;
   final List<String> items;
@@ -719,26 +701,42 @@ class _PeriodChips extends StatelessWidget {
   }
 }
 
-/// Grafik tren interaktif gaya layar kanan Reference Design:
-/// kurva halus + crosshair garis putus-putus + tooltip gelap berisi
-/// Pendapatan & Biaya per bulan (tap bulan untuk ganti sorotan).
 class _InteractiveTrendCard extends StatefulWidget {
-  const _InteractiveTrendCard();
+  final List<TrendMonthPoint> points;
+  const _InteractiveTrendCard({required this.points});
 
   @override
   State<_InteractiveTrendCard> createState() => _InteractiveTrendCardState();
 }
 
 class _InteractiveTrendCardState extends State<_InteractiveTrendCard> {
-  static const _months = ['Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov'];
-  static const _rev = [1.9, 2.4, 1.8, 2.6, 2.2, 3.2];
-  static const _cost = [1.4, 1.8, 1.5, 1.9, 1.7, 2.4];
-  int _selected = 4; // default Okt (seperti posisi crosshair di Reference Design)
+  int _selected = 5;
+
+  String _fmtM(double valM) {
+    if (valM < 1.0) {
+      return 'Rp ${(valM * 1000).round()} jt';
+    }
+    return 'Rp ${valM.toStringAsFixed(1).replaceAll('.', ',')} M';
+  }
+
+  String _fmtAxis(double valM) {
+    if (valM <= 0) return '0';
+    if (valM < 1.0) return '${(valM * 1000).round()}jt';
+    return '${valM.toStringAsFixed(1).replaceAll('.', ',')}M';
+  }
 
   @override
   Widget build(BuildContext context) {
-    final revStr = 'Rp ${_rev[_selected].toStringAsFixed(1).replaceAll('.', ',')} M';
-    final costStr = 'Rp ${_cost[_selected].toStringAsFixed(1).replaceAll('.', ',')} M';
+    final pts = widget.points.isEmpty
+        ? const [
+            (label: '-', revM: 0.0, costM: 0.0),
+          ]
+        : widget.points;
+    final idx = _selected.clamp(0, pts.length - 1);
+    final revVals = pts.map((e) => e.revM).toList();
+    final maxV = math.max(0.5, revVals.fold<double>(0.0, math.max) * 1.15);
+    const minV = 0.0;
+
     return AppCard(
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 14),
       child: Column(
@@ -763,11 +761,11 @@ class _InteractiveTrendCardState extends State<_InteractiveTrendCard> {
                       return GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTapDown: (d) {
-                          final step = box.maxWidth / _months.length;
-                          final idx = (d.localPosition.dx / step)
+                          final step = box.maxWidth / pts.length;
+                          final picked = (d.localPosition.dx / step)
                               .floor()
-                              .clamp(0, _months.length - 1);
-                          setState(() => _selected = idx);
+                              .clamp(0, pts.length - 1);
+                          setState(() => _selected = picked);
                         },
                         child: Stack(
                           clipBehavior: Clip.none,
@@ -775,14 +773,16 @@ class _InteractiveTrendCardState extends State<_InteractiveTrendCard> {
                             Positioned.fill(
                               child: CustomPaint(
                                 painter: _ReferenceChartPainter(
-                                  values: _rev,
-                                  selectedIndex: _selected,
+                                  values: revVals,
+                                  minV: minV,
+                                  maxV: maxV,
+                                  selectedIndex: idx,
                                 ),
                               ),
                             ),
                             Positioned(
-                              left: (_selected <= 2) ? 8 : null,
-                              right: (_selected > 2) ? 38 : null,
+                              left: (idx <= pts.length ~/ 2 - 1) ? 8 : null,
+                              right: (idx > pts.length ~/ 2 - 1) ? 24 : null,
                               bottom: 28,
                               child: Container(
                                 padding: const EdgeInsets.symmetric(
@@ -796,11 +796,11 @@ class _InteractiveTrendCardState extends State<_InteractiveTrendCard> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    _tooltipRow(
-                                        'Masuk', true, revStr, AppColors.greenBright),
+                                    _tooltipRow('Masuk', true,
+                                        _fmtM(pts[idx].revM), AppColors.greenBright),
                                     const SizedBox(height: 5),
-                                    _tooltipRow(
-                                        'Biaya', false, costStr, AppColors.loss),
+                                    _tooltipRow('Biaya', false,
+                                        _fmtM(pts[idx].costM), AppColors.loss),
                                   ],
                                 ),
                               ),
@@ -812,35 +812,18 @@ class _InteractiveTrendCardState extends State<_InteractiveTrendCard> {
                   ),
                 ),
                 const SizedBox(width: 10),
-                const Column(
+                Column(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    Text('3,5M',
-                        style: TextStyle(
+                    for (final frac in const [1.0, 0.75, 0.5, 0.25, 0.0])
+                      Text(
+                        _fmtAxis(maxV * frac),
+                        style: const TextStyle(
                             color: AppColors.muted,
                             fontSize: 11,
-                            fontWeight: FontWeight.w600)),
-                    Text('3,0M',
-                        style: TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600)),
-                    Text('2,5M',
-                        style: TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600)),
-                    Text('2,0M',
-                        style: TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600)),
-                    Text('1,5M',
-                        style: TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600)),
+                            fontWeight: FontWeight.w600),
+                      ),
                   ],
                 ),
               ],
@@ -850,15 +833,15 @@ class _InteractiveTrendCardState extends State<_InteractiveTrendCard> {
           Padding(
             padding: const EdgeInsets.only(right: 34),
             child: Row(
-              children: List.generate(_months.length, (i) {
-                final active = i == _selected;
+              children: List.generate(pts.length, (i) {
+                final active = i == idx;
                 return Expanded(
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTap: () => setState(() => _selected = i),
                     child: Center(
                       child: Text(
-                        _months[i],
+                        pts[i].label,
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight:
@@ -902,27 +885,29 @@ class _InteractiveTrendCardState extends State<_InteractiveTrendCard> {
 
 class _ReferenceChartPainter extends CustomPainter {
   final List<double> values;
+  final double minV;
+  final double maxV;
   final int selectedIndex;
 
   const _ReferenceChartPainter({
     required this.values,
+    required this.minV,
+    required this.maxV,
     required this.selectedIndex,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    const minV = 1.4;
-    const maxV = 3.5;
+    if (values.isEmpty) return;
     const padTop = 10.0;
     const padBottom = 10.0;
     final h = size.height - padTop - padBottom;
+    final span = (maxV - minV) <= 0 ? 1.0 : (maxV - minV);
 
-    double px(int i) =>
-        (size.width / values.length) * (i + 0.5);
+    double px(int i) => (size.width / values.length) * (i + 0.5);
     double py(double v) =>
-        padTop + h * (1 - ((v - minV) / (maxV - minV)).clamp(0.0, 1.0));
+        padTop + h * (1 - ((v - minV) / span).clamp(0.0, 1.0));
 
-    // Grid halus
     final gridPaint = Paint()
       ..color = AppColors.line.withValues(alpha: 0.65)
       ..strokeWidth = 1;
@@ -931,7 +916,6 @@ class _ReferenceChartPainter extends CustomPainter {
       canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
     }
 
-    // Kurva cubic mulus
     final path = Path()..moveTo(px(0), py(values[0]));
     for (var i = 0; i < values.length - 1; i++) {
       final x0 = px(i);
@@ -968,27 +952,27 @@ class _ReferenceChartPainter extends CustomPainter {
         ..strokeCap = StrokeCap.round,
     );
 
-    // Crosshair garis putus-putus pada titik terpilih (ikut Reference Design)
     final sx = px(selectedIndex);
     final sy = py(values[selectedIndex]);
     final dashPaint = Paint()
       ..color = AppColors.inkSoft.withValues(alpha: 0.55)
       ..strokeWidth = 1.2;
     for (double y = 0; y < size.height; y += 8) {
-      canvas.drawLine(Offset(sx, y), Offset(sx, (y + 4).clamp(0, size.height)),
-          dashPaint);
+      canvas.drawLine(
+          Offset(sx, y), Offset(sx, (y + 4).clamp(0, size.height)), dashPaint);
     }
     for (double x = 0; x < size.width; x += 8) {
-      canvas.drawLine(Offset(x, sy), Offset((x + 4).clamp(0, size.width), sy),
-          dashPaint);
+      canvas.drawLine(
+          Offset(x, sy), Offset((x + 4).clamp(0, size.width), sy), dashPaint);
     }
 
-    // Titik aktif hijau + cincin putih
     canvas.drawCircle(Offset(sx, sy), 6.5, Paint()..color = Colors.white);
     canvas.drawCircle(Offset(sx, sy), 4.5, Paint()..color = AppColors.green);
   }
 
   @override
   bool shouldRepaint(covariant _ReferenceChartPainter old) =>
-      old.selectedIndex != selectedIndex || old.values != values;
+      old.selectedIndex != selectedIndex ||
+      old.values != values ||
+      old.maxV != maxV;
 }

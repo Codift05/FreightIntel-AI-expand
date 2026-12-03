@@ -1,10 +1,12 @@
-import '../../core/network/api_client.dart';
+import 'dart:convert';
+import 'package:sqflite/sqflite.dart';
+import '../../core/storage/local_database.dart';
+import '../../core/storage/local_session.dart';
 import '../finance/finance_repository.dart';
 import '../shipments/shipment_repository.dart';
 
-// Data layer Pengaturan: sinkronisasi dengan backend NestJS (`GET /api/v1/settings/overview`)
-// serta fallback ke data demo in-memory saat offline. Semua data terikat satu
-// perusahaan aktif (BR-10 isolasi data antar perusahaan, FR-CMP-05).
+/// Data layer Pengaturan berbasis SQLite lokal (`LocalDatabase`).
+/// Semua data tetap terisolasi per `company_id` (FR-CMP-05, BR-10).
 
 class Company {
   final String id, nama, npwp, alamat, mataUang;
@@ -36,10 +38,11 @@ class Company {
 }
 
 class Branch {
+  final int? id;
   final String nama, kota;
   final bool pusat;
   final int pengguna;
-  const Branch(this.nama, this.kota, {this.pusat = false, this.pengguna = 0});
+  const Branch(this.nama, this.kota, {this.id, this.pusat = false, this.pengguna = 0});
 }
 
 /// Enam peran bawaan (FR-USR-02).
@@ -66,19 +69,21 @@ const kModules = <String>[
 const kActions = <String>['Lihat', 'Buat', 'Ubah', 'Hapus'];
 
 class AppUser {
+  final int? id;
   final String nama, email, peran, cabang;
   final bool aktif;
   const AppUser(this.nama, this.email, this.peran, this.cabang,
-      {this.aktif = true});
+      {this.id, this.aktif = true});
 
   AppUser copyWith({bool? aktif, String? peran}) =>
       AppUser(nama, email, peran ?? this.peran, cabang,
-          aktif: aktif ?? this.aktif);
+          id: id, aktif: aktif ?? this.aktif);
 
   String get initials {
-    final p = nama.split(' ');
-    return (p.length > 1 ? p[0][0] + p[1][0] : nama.substring(0, 2))
-        .toUpperCase();
+    final p = nama.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
+    if (p.isEmpty) return 'U';
+    if (p.length > 1) return (p[0][0] + p[1][0]).toUpperCase();
+    return p[0].substring(0, p[0].length >= 2 ? 2 : 1).toUpperCase();
   }
 }
 
@@ -106,11 +111,12 @@ const kFieldTargets = <String>[
 ];
 
 class CustomField {
+  final int? id;
   final String nama, target;
   final FieldType tipe;
   final bool wajib, bisaDicari;
   const CustomField(this.nama, this.target, this.tipe,
-      {this.wajib = false, this.bisaDicari = true});
+      {this.id, this.wajib = false, this.bisaDicari = true});
 }
 
 class ActivityEntry {
@@ -123,227 +129,313 @@ class SettingsRepository {
   SettingsRepository._();
   static final instance = SettingsRepository._();
 
-  /// Diisi bila server menolak akses (401/403). Layar memakainya untuk
-  /// berkata jujur, bukan diam-diam menampilkan data contoh.
-  ApiDenied? lastDenied;
-
-  // --- Perusahaan & cabang -------------------------------------------------
-  final List<Company> companies = [
-    const Company(
-      id: 'c1',
-      nama: 'PT Nusantara Freight',
-      npwp: '01.234.567.8-091.000',
-      alamat: 'Jl. Yos Sudarso No. 12, Jakarta Utara',
-    ),
-    const Company(
-      id: 'c2',
-      nama: 'PT Samudra Kargo Mandiri',
-      npwp: '02.887.123.4-052.000',
-      alamat: 'Jl. Perak Timur No. 88, Surabaya',
-    ),
-  ];
+  final List<Company> companies = [];
   String activeCompanyId = 'c1';
+
   Company get active => companies.firstWhere(
         (c) => c.id == activeCompanyId,
-        orElse: () => companies.first,
+        orElse: () => companies.isNotEmpty
+            ? companies.first
+            : const Company(
+                id: 'c1',
+                nama: 'Usaha Saya',
+                npwp: '-',
+                alamat: '-',
+              ),
       );
 
-  void updateActive(Company c) {
+  final List<Branch> branches = [];
+  final List<AppUser> users = [];
+  final Map<String, Map<String, Set<String>>> permissions = {};
+  final List<CustomField> fields = [];
+  List<ActivityEntry> activity = [];
+
+  static FieldType _parseFieldType(String? name) =>
+      FieldType.values.firstWhere(
+        (e) => e.name == name,
+        orElse: () => FieldType.teks,
+      );
+
+  /// Muat seluruh profil perusahaan, cabang, pengguna, izin, custom field,
+  /// dan log aktivitas dari SQLite lokal.
+  Future<void> load() async {
+    final ldb = LocalDatabase.instance;
+    if (!ldb.isReady) return;
+
+    activeCompanyId = await ldb.getActiveCompanyId();
+    final companyRows = await ldb.db.query('companies');
+    companies
+      ..clear()
+      ..addAll(companyRows.map((c) => Company(
+            id: (c['id'] ?? 'c1') as String,
+            nama: (c['nama'] ?? 'Perusahaan') as String,
+            npwp: (c['npwp'] ?? '') as String,
+            alamat: (c['alamat'] ?? '') as String,
+            mataUang: (c['mata_uang'] ?? 'IDR') as String,
+            ppnPersen: (c['ppn_persen'] as num?)?.toDouble() ?? 11.0,
+          )));
+
+    if (!companies.any((c) => c.id == activeCompanyId) && companies.isNotEmpty) {
+      activeCompanyId = companies.first.id;
+      await ldb.setMeta('active_company_id', activeCompanyId);
+    }
+
+    final branchRows = await ldb.db.query(
+      'branches',
+      where: 'company_id = ?',
+      whereArgs: [activeCompanyId],
+      orderBy: 'pusat DESC, id ASC',
+    );
+    branches
+      ..clear()
+      ..addAll(branchRows.map((b) => Branch(
+            (b['nama'] ?? '') as String,
+            (b['kota'] ?? '') as String,
+            id: (b['id'] as num?)?.toInt(),
+            pusat: ((b['pusat'] as num?)?.toInt() ?? 0) == 1,
+            pengguna: (b['pengguna'] as num?)?.toInt() ?? 0,
+          )));
+
+    final userRows = await ldb.db.query(
+      'users',
+      where: 'company_id = ?',
+      whereArgs: [activeCompanyId],
+      orderBy: 'id ASC',
+    );
+    users
+      ..clear()
+      ..addAll(userRows.map((u) => AppUser(
+            (u['nama'] ?? '') as String,
+            (u['email'] ?? '') as String,
+            (u['peran'] ?? 'Staff') as String,
+            (u['cabang'] ?? 'Kantor Pusat') as String,
+            id: (u['id'] as num?)?.toInt(),
+            aktif: ((u['aktif'] as num?)?.toInt() ?? 1) == 1,
+          )));
+
+    permissions.clear();
+    for (final r in kRoles) {
+      permissions[r] = {for (final m in kModules) m: <String>{}};
+    }
+    final permRows = await ldb.db.query(
+      'role_permissions',
+      where: 'company_id = ?',
+      whereArgs: [activeCompanyId],
+    );
+    for (final pRow in permRows) {
+      final role = pRow['role'] as String?;
+      final mod = pRow['module'] as String?;
+      final raw = pRow['actions_json'] as String?;
+      if (role == null || mod == null || raw == null) continue;
+      final list = (jsonDecode(raw) as List).whereType<String>().toSet();
+      permissions.putIfAbsent(role, () => {})[mod] = list;
+    }
+
+    final fieldRows = await ldb.db.query(
+      'custom_fields',
+      where: 'company_id = ?',
+      whereArgs: [activeCompanyId],
+      orderBy: 'id ASC',
+    );
+    fields
+      ..clear()
+      ..addAll(fieldRows.map((f) => CustomField(
+            (f['nama'] ?? '') as String,
+            (f['target'] ?? 'Shipment') as String,
+            _parseFieldType(f['tipe'] as String?),
+            id: (f['id'] as num?)?.toInt(),
+            wajib: ((f['wajib'] as num?)?.toInt() ?? 0) == 1,
+            bisaDicari: ((f['bisa_dicari'] as num?)?.toInt() ?? 1) == 1,
+          )));
+
+    final logRows = await ldb.db.query(
+      'activity_logs',
+      where: 'company_id = ?',
+      whereArgs: [activeCompanyId],
+      orderBy: 'id DESC',
+      limit: 100,
+    );
+    activity = logRows.map((l) {
+      final dt = DateTime.tryParse((l['waktu'] ?? '') as String);
+      return ActivityEntry(
+        (l['aktor'] ?? 'Sistem') as String,
+        (l['aksi'] ?? '') as String,
+        (l['detail'] ?? '') as String,
+        dt ?? DateTime.now(),
+      );
+    }).toList();
+  }
+
+  Future<void> updateActive(Company c) async {
     final i = companies.indexWhere((e) => e.id == c.id);
     if (i >= 0) companies[i] = c;
-    ApiClient.instance.patch('/settings/company', body: {
-      'name': c.nama,
-      'npwp': c.npwp,
-      'address': c.alamat,
-      'baseCurrency': c.mataUang,
-      'vatRate': c.ppnPersen,
-    });
+    final ldb = LocalDatabase.instance;
+    await ldb.db.update(
+      'companies',
+      {
+        'nama': c.nama,
+        'npwp': c.npwp,
+        'alamat': c.alamat,
+        'mata_uang': c.mataUang,
+        'ppn_persen': c.ppnPersen,
+      },
+      where: 'id = ?',
+      whereArgs: [c.id],
+    );
+    await ldb.addActivityLog(
+      aktor: LocalSession.instance.userName,
+      aksi: 'Ubah profil perusahaan',
+      detail: c.nama,
+      companyId: c.id,
+    );
+    await load();
+    ldb.notifyChanged();
   }
 
-  void addBranch(Branch b) {
-    branches.add(b);
-    ApiClient.instance.post('/settings/branches', body: {
-      'name': b.nama,
-      'city': b.kota,
+  Future<void> addBranch(Branch b) async {
+    final ldb = LocalDatabase.instance;
+    await ldb.db.insert('branches', {
+      'company_id': activeCompanyId,
+      'nama': b.nama,
+      'kota': b.kota,
+      'pusat': b.pusat ? 1 : 0,
+      'pengguna': b.pengguna,
     });
+    await ldb.addActivityLog(
+      aktor: LocalSession.instance.userName,
+      aksi: 'Tambah cabang',
+      detail: '${b.nama} · ${b.kota}',
+      companyId: activeCompanyId,
+    );
+    await load();
+    ldb.notifyChanged();
   }
 
-  void addUser(AppUser u) {
-    users.add(u);
-    ApiClient.instance.post('/settings/users', body: {
-      'name': u.nama,
+  Future<void> addUser(AppUser u) async {
+    final ldb = LocalDatabase.instance;
+    await ldb.db.insert('users', {
+      'company_id': activeCompanyId,
+      'nama': u.nama,
       'email': u.email,
-      'roleName': u.peran,
-      'branchName': u.cabang,
+      'peran': u.peran,
+      'cabang': u.cabang,
+      'aktif': u.aktif ? 1 : 0,
     });
+    await ldb.addActivityLog(
+      aktor: LocalSession.instance.userName,
+      aksi: 'Tambah pengguna',
+      detail: '${u.nama} (${u.peran})',
+      companyId: activeCompanyId,
+    );
+    await load();
+    ldb.notifyChanged();
   }
 
-  void addCustomField(CustomField f) {
-    fields.add(f);
-    ApiClient.instance.post('/settings/custom-fields', body: {
-      'name': f.nama,
-      'targetModule': f.target,
-      'fieldType': f.tipe.label,
-      'isRequired': f.wajib,
-    });
+  Future<void> updateUser(int index, AppUser updated) async {
+    if (index < 0 || index >= users.length) return;
+    users[index] = updated;
+    final ldb = LocalDatabase.instance;
+    if (updated.id != null) {
+      await ldb.db.update(
+        'users',
+        {
+          'peran': updated.peran,
+          'aktif': updated.aktif ? 1 : 0,
+        },
+        where: 'id = ? AND company_id = ?',
+        whereArgs: [updated.id, activeCompanyId],
+      );
+    }
+    await ldb.addActivityLog(
+      aktor: LocalSession.instance.userName,
+      aksi: 'Ubah pengguna',
+      detail: '${updated.nama} · ${updated.peran} (${updated.aktif ? 'Aktif' : 'Nonaktif'})',
+      companyId: activeCompanyId,
+    );
+    await load();
+    ldb.notifyChanged();
   }
 
-  /// Pindah perusahaan aktif (FR-CMP-06 & BR-10): perbarui header `x-company-id`
-  /// dan bersihkan cache repository agar seluruh layar memuat data perusahaan baru.
+  Future<void> togglePermission(String role, String module, String action) async {
+    final set = permissions.putIfAbsent(role, () => {}).putIfAbsent(module, () => {});
+    if (set.contains(action)) {
+      set.remove(action);
+    } else {
+      set.add(action);
+    }
+    final ldb = LocalDatabase.instance;
+    await ldb.db.insert(
+      'role_permissions',
+      {
+        'company_id': activeCompanyId,
+        'role': role,
+        'module': module,
+        'actions_json': jsonEncode(set.toList()),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await ldb.addActivityLog(
+      aktor: LocalSession.instance.userName,
+      aksi: 'Ubah izin peran',
+      detail: '$role · $module: $action',
+      companyId: activeCompanyId,
+    );
+    await load();
+    ldb.notifyChanged();
+  }
+
+  Future<void> addCustomField(CustomField f) async {
+    final ldb = LocalDatabase.instance;
+    await ldb.db.insert('custom_fields', {
+      'company_id': activeCompanyId,
+      'nama': f.nama,
+      'target': f.target,
+      'tipe': f.tipe.name,
+      'wajib': f.wajib ? 1 : 0,
+      'bisa_dicari': f.bisaDicari ? 1 : 0,
+    });
+    await ldb.addActivityLog(
+      aktor: LocalSession.instance.userName,
+      aksi: 'Tambah custom field',
+      detail: '${f.target} · ${f.nama}',
+      companyId: activeCompanyId,
+    );
+    await load();
+    ldb.notifyChanged();
+  }
+
+  Future<void> removeCustomField(CustomField f) async {
+    final ldb = LocalDatabase.instance;
+    if (f.id != null) {
+      await ldb.db.delete(
+        'custom_fields',
+        where: 'id = ? AND company_id = ?',
+        whereArgs: [f.id, activeCompanyId],
+      );
+    } else {
+      await ldb.db.delete(
+        'custom_fields',
+        where: 'company_id = ? AND nama = ? AND target = ?',
+        whereArgs: [activeCompanyId, f.nama, f.target],
+      );
+    }
+    await ldb.addActivityLog(
+      aktor: LocalSession.instance.userName,
+      aksi: 'Hapus custom field',
+      detail: '${f.target} · ${f.nama}',
+      companyId: activeCompanyId,
+    );
+    await load();
+    ldb.notifyChanged();
+  }
+
+  /// Pindah perusahaan aktif di penyimpanan lokal dan bersihkan cache repository.
   Future<void> switchCompany(String companyId) async {
     activeCompanyId = companyId;
-    ApiClient.instance.companyId = companyId;
+    await LocalDatabase.instance.setMeta('active_company_id', companyId);
     ShipmentRepository.instance.clearCache();
     FinanceRepository.instance.clearCache();
-    await syncFromBackend();
+    await load();
+    LocalDatabase.instance.notifyChanged();
   }
-
-  /// Sinkronisasi data perusahaan, cabang, pengguna, dan log audit dari backend.
-  Future<void> syncFromBackend() async {
-    final res = await ApiClient.instance.get('/settings/overview');
-    lastDenied = res is ApiDenied ? res : null;
-    if (res is! Map<String, dynamic>) return;
-
-    final rawCompanies = res['companies'];
-    if (rawCompanies is List && rawCompanies.isNotEmpty) {
-      companies
-        ..clear()
-        ..addAll(rawCompanies.whereType<Map<String, dynamic>>().map((c) => Company(
-              id: (c['id'] ?? 'c1') as String,
-              nama: (c['name'] ?? 'PT Nusantara Freight') as String,
-              npwp: (c['npwp'] ?? '') as String,
-              alamat: (c['address'] ?? '') as String,
-              mataUang: (c['baseCurrency'] ?? 'IDR') as String,
-              ppnPersen:
-                  ((c['ppnPct'] ?? c['vatRate']) as num?)?.toDouble() ?? 11,
-            )));
-      final backendActive = res['activeCompanyId'] as String?;
-      if (backendActive != null &&
-          companies.any((c) => c.id == backendActive)) {
-        activeCompanyId = backendActive;
-        ApiClient.instance.companyId = backendActive;
-      }
-    }
-
-    final rawBranches = res['branches'];
-    if (rawBranches is List && rawBranches.isNotEmpty) {
-      branches
-        ..clear()
-        ..addAll(rawBranches.whereType<Map<String, dynamic>>().map((b) => Branch(
-              (b['name'] ?? '') as String,
-              (b['city'] ?? '') as String,
-              pusat: (b['isHeadOffice'] as bool?) ?? false,
-              pengguna: (b['staffCount'] as num?)?.toInt() ?? 0,
-            )));
-    }
-
-    final rawUsers = res['users'];
-    if (rawUsers is List && rawUsers.isNotEmpty) {
-      users
-        ..clear()
-        ..addAll(rawUsers.whereType<Map<String, dynamic>>().map((u) => AppUser(
-              (u['name'] ?? '') as String,
-              (u['email'] ?? '') as String,
-              (u['role'] ?? 'Staff') as String,
-              (u['branch'] ?? 'Kantor Pusat') as String,
-              aktif: (u['aktif'] as bool?) ?? true,
-            )));
-    }
-
-    final rawLogs = res['auditLogs'];
-    if (rawLogs is List && rawLogs.isNotEmpty) {
-      _syncedLogs = rawLogs.whereType<Map<String, dynamic>>().map((l) {
-        final createdAt = l['createdAt'] is String
-            ? DateTime.tryParse(l['createdAt'] as String)
-            : null;
-        return ActivityEntry(
-          (l['actorName'] ?? 'Sistem') as String,
-          (l['action'] ?? '') as String,
-          (l['target'] ?? '') as String,
-          createdAt ?? DateTime.now(),
-        );
-      }).toList();
-    }
-  }
-
-  final List<Branch> branches = [
-    const Branch('Kantor Pusat', 'Jakarta', pusat: true, pengguna: 9),
-    const Branch('Cabang Surabaya', 'Surabaya', pengguna: 5),
-    const Branch('Cabang Medan', 'Medan', pengguna: 3),
-  ];
-
-  // --- Pengguna ------------------------------------------------------------
-  final List<AppUser> users = [
-    const AppUser('Budi Santoso', 'budi@nusantara.co.id', 'Owner / Direktur',
-        'Kantor Pusat'),
-    const AppUser('Rina Wijaya', 'rina@nusantara.co.id', 'Finance Manager',
-        'Kantor Pusat'),
-    const AppUser('Agus Pratama', 'agus@nusantara.co.id',
-        'Operational Manager', 'Cabang Surabaya'),
-    const AppUser('Dewi Lestari', 'dewi@nusantara.co.id', 'Sales / Marketing',
-        'Kantor Pusat'),
-    const AppUser('Hendra Kurnia', 'hendra@nusantara.co.id', 'Staff',
-        'Cabang Medan', aktif: false),
-  ];
-
-  // --- Izin per peran (FR-USR-04) -----------------------------------------
-  /// peran -> modul -> set aksi yang diizinkan.
-  final Map<String, Map<String, Set<String>>> permissions = {
-    for (final r in kRoles)
-      r: {
-        for (final m in kModules)
-          m: switch (r) {
-            'Super Admin' || 'Owner / Direktur' => {...kActions},
-            'Finance Manager' => m == 'Revenue' || m == 'Cost' || m == 'Laporan'
-                ? {...kActions}
-                : m == 'Pengguna'
-                    ? <String>{}
-                    : {'Lihat'},
-            'Operational Manager' => m == 'Shipment' || m == 'Vendor'
-                ? {...kActions}
-                : m == 'Pengguna'
-                    ? <String>{}
-                    : {'Lihat'},
-            'Sales / Marketing' => m == 'Customer' || m == 'Revenue'
-                ? {'Lihat', 'Buat', 'Ubah'}
-                : m == 'Pengguna'
-                    ? <String>{}
-                    : {'Lihat'},
-            _ => m == 'Pengguna' ? <String>{} : {'Lihat'},
-          }
-      }
-  };
-
-  // --- Custom field --------------------------------------------------------
-  final List<CustomField> fields = [
-    const CustomField('Nomor kontainer', 'Shipment', FieldType.teks),
-    const CustomField('Jenis kontainer', 'Shipment', FieldType.pilihan),
-    const CustomField('ETD', 'Shipment', FieldType.tanggal, wajib: true),
-    const CustomField('ETA', 'Shipment', FieldType.tanggal),
-    const CustomField('Nomor PO customer', 'Revenue', FieldType.teks),
-    const CustomField('Bukti bayar', 'Cost', FieldType.berkas,
-        bisaDicari: false),
-    const CustomField('Limit kredit', 'Customer', FieldType.mataUang),
-    const CustomField('Vendor terverifikasi', 'Vendor', FieldType.centang),
-  ];
-
-  // --- Log aktivitas (FR-USR-06) ------------------------------------------
-  List<ActivityEntry>? _syncedLogs;
-
-  List<ActivityEntry> get activity =>
-      _syncedLogs ??
-      [
-        ActivityEntry('Rina Wijaya', 'Catat pembayaran',
-            'INV/2610/009 · Rp 40 jt', DateTime(2026, 11, 10, 9, 42)),
-        ActivityEntry('Agus Pratama', 'Ubah status shipment',
-            'FI-2610-021 → In Transit', DateTime(2026, 11, 10, 8, 15)),
-        ActivityEntry('Budi Santoso', 'Masuk', 'Perangkat Android · Jakarta',
-            DateTime(2026, 11, 10, 7, 58)),
-        ActivityEntry('Dewi Lestari', 'Tambah customer', 'PT Bahari Timur',
-            DateTime(2026, 11, 9, 16, 30)),
-        ActivityEntry('Rina Wijaya', 'Export laporan', 'Oktober 2026 · PDF',
-            DateTime(2026, 11, 9, 14, 5)),
-        ActivityEntry('Budi Santoso', 'Ubah izin peran',
-            'Staff · Laporan: Lihat', DateTime(2026, 11, 8, 11, 20)),
-      ];
 }

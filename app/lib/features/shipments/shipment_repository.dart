@@ -1,10 +1,7 @@
-import '../../core/network/api_client.dart';
+import '../../core/storage/local_database.dart';
+import '../../core/storage/local_session.dart';
 
-/// Data layer Shipments.
-///
-/// Mengambil data live dari backend NestJS (`GET /api/v1/shipments`) dan
-/// menyimpan perubahan via `POST`/`PATCH`, dengan fallback otomatis ke data
-/// offline bila peranti sedang tidak terhubung ke server.
+/// Data layer Shipments berbasis SQLite lokal (`LocalDatabase`).
 class Shipment {
   final String id, client, route, type, revenue, profit, status;
   final bool profitUp;
@@ -28,25 +25,33 @@ class Shipment {
     this.eta = '28 Okt 2026',
   });
 
-  factory Shipment.fromJson(Map<String, dynamic> j) => Shipment(
-        (j['id'] ?? '') as String,
-        (j['client'] ?? 'PT Garuda Trading') as String,
-        (j['route'] ?? '') as String,
-        (j['type'] ?? 'Ocean Freight') as String,
-        (j['revenue'] ?? 'Rp 0 jt') as String,
-        (j['profit'] ?? 'Rp 0 jt') as String,
-        (j['profitUp'] as bool?) ?? true,
-        (j['status'] ?? 'Booking') as String,
-        arsip: (j['arsip'] as bool?) ?? false,
-        container: (j['container'] ?? '1 x 40ft HC') as String,
-        etd: (j['etd'] ?? '12 Okt 2026') as String,
-        eta: (j['eta'] ?? '28 Okt 2026') as String,
-      );
+  factory Shipment.fromRow(Map<String, Object?> r) {
+    final rev = (r['revenue_jt'] as num?)?.toInt() ?? 0;
+    final prof = (r['profit_jt'] as num?)?.toInt() ?? 0;
+    final up = ((r['profit_up'] as num?)?.toInt() ?? (prof >= 0 ? 1 : 0)) == 1;
+    return Shipment(
+      (r['id'] ?? '') as String,
+      (r['client'] ?? '') as String,
+      (r['route'] ?? '') as String,
+      (r['type'] ?? 'Ocean Freight') as String,
+      'Rp $rev jt',
+      '${prof < 0 ? '-' : ''}Rp ${prof.abs()} jt',
+      up,
+      (r['status'] ?? 'Booking') as String,
+      arsip: ((r['arsip'] as num?)?.toInt() ?? 0) == 1,
+      container: (r['container'] ?? '1 x 40ft HC') as String,
+      etd: (r['etd'] ?? '-') as String,
+      eta: (r['eta'] ?? '-') as String,
+    );
+  }
 
   Shipment copyWith({
     String? client,
     String? route,
     String? type,
+    String? revenue,
+    String? profit,
+    bool? profitUp,
     String? status,
     bool? arsip,
     String? container,
@@ -58,9 +63,9 @@ class Shipment {
         client ?? this.client,
         route ?? this.route,
         type ?? this.type,
-        revenue,
-        profit,
-        profitUp,
+        revenue ?? this.revenue,
+        profit ?? this.profit,
+        profitUp ?? this.profitUp,
         status ?? this.status,
         arsip: arsip ?? this.arsip,
         container: container ?? this.container,
@@ -83,10 +88,6 @@ class ShipmentRepository {
   ShipmentRepository._();
   static final instance = ShipmentRepository._();
 
-  /// Diisi bila server menolak akses (401/403). Layar memakainya untuk
-  /// berkata jujur, bukan diam-diam menampilkan data contoh.
-  ApiDenied? lastDenied;
-
   static const pageSize = 6;
 
   final List<Shipment> _cache = [];
@@ -95,107 +96,104 @@ class ShipmentRepository {
 
   void clearCache() => _cache.clear();
 
-  /// Simpan shipment baru ke backend (`POST /shipments`) + masukkan ke awal cache.
+  static int _parseJt(String text) =>
+      int.tryParse(text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+
+  /// Simpan shipment baru ke SQLite lokal dan masukkan ke awal cache.
   Future<Shipment> create(Shipment draft) async {
-    final parts = draft.route.split('→');
-    final origin = parts.first.trim();
-    final dest = parts.length > 1 ? parts[1].trim() : '';
-    final res = await ApiClient.instance.post('/shipments', body: {
-      'customerName': draft.client,
+    final ldb = LocalDatabase.instance;
+    final cid = await ldb.getActiveCompanyId();
+    final revJt = _parseJt(draft.revenue);
+    final profRaw = _parseJt(draft.profit);
+    final profJt = draft.profit.trim().startsWith('-') ? -profRaw : profRaw;
+
+    await ldb.db.insert('shipments', {
+      'id': draft.id,
+      'company_id': cid,
+      'client': draft.client,
+      'route': draft.route,
       'type': draft.type,
-      'origin': origin,
-      'destination': dest,
+      'revenue_jt': revJt,
+      'profit_jt': profJt,
+      'profit_up': profJt >= 0 ? 1 : 0,
+      'status': draft.status,
+      'arsip': draft.arsip ? 1 : 0,
       'container': draft.container,
       'etd': draft.etd,
       'eta': draft.eta,
+      'created_at': DateTime.now().toIso8601String(),
     });
-    final created =
-        res is Map<String, dynamic> ? Shipment.fromJson(res) : draft;
-    _cache.insert(0, created);
-    return created;
+    await ldb.addActivityLog(
+      aktor: LocalSession.instance.userName,
+      aksi: 'Buat shipment',
+      detail: '${draft.id} · ${draft.client}',
+      companyId: cid,
+    );
+    _cache.insert(0, draft);
+    ldb.notifyChanged();
+    return draft;
   }
 
-  /// Ganti satu shipment di cache dan sinkronkan ke backend (`PATCH /shipments/:id`).
-  void update(Shipment s) {
+  /// Perbarui shipment di cache dan SQLite lokal.
+  Future<void> update(Shipment s) async {
     final i = _cache.indexWhere((e) => e.id == s.id);
     if (i >= 0) _cache[i] = s;
-    ApiClient.instance.patch('/shipments/${s.id}', body: {
-      'client': s.client,
-      'route': s.route,
-      'type': s.type,
-      'status': s.status,
-      'arsip': s.arsip,
-      'container': s.container,
-      'etd': s.etd,
-      'eta': s.eta,
-    });
+    final ldb = LocalDatabase.instance;
+    final cid = await ldb.getActiveCompanyId();
+    await ldb.db.update(
+      'shipments',
+      {
+        'client': s.client,
+        'route': s.route,
+        'type': s.type,
+        'status': s.status,
+        'arsip': s.arsip ? 1 : 0,
+        'container': s.container,
+        'etd': s.etd,
+        'eta': s.eta,
+      },
+      where: 'company_id = ? AND id = ?',
+      whereArgs: [cid, s.id],
+    );
+    await ldb.addActivityLog(
+      aktor: LocalSession.instance.userName,
+      aksi: s.arsip ? 'Arsipkan shipment' : 'Ubah shipment',
+      detail: '${s.id} → ${s.status}',
+      companyId: cid,
+    );
+    ldb.notifyChanged();
   }
 
-  /// Ambil satu halaman dari backend NestJS, atau fallback ke data offline.
+  /// Ambil satu halaman shipment dari SQLite lokal.
   Future<List<Shipment>> fetchPage(int page) async {
-    final res = await ApiClient.instance.get('/shipments', query: {
-      'page': '$page',
-      'pageSize': '$pageSize',
-    });
-    lastDenied = res is ApiDenied ? res : null;
-    if (res is List) {
-      final slice = res
-          .whereType<Map<String, dynamic>>()
-          .map(Shipment.fromJson)
-          .toList();
-      if (page == 0) _cache.clear();
-      for (final s in slice) {
-        if (!_cache.any((e) => e.id == s.id)) _cache.add(s);
-      }
-      return slice;
-    }
-
-    await Future.delayed(const Duration(milliseconds: 350));
-    final start = page * pageSize;
-    if (start >= _all.length) return const [];
-    final end = (start + pageSize).clamp(0, _all.length);
-    final slice = _all.sublist(start, end);
+    final ldb = LocalDatabase.instance;
+    final cid = await ldb.getActiveCompanyId();
+    final rows = await ldb.db.query(
+      'shipments',
+      where: 'company_id = ?',
+      whereArgs: [cid],
+      orderBy: 'created_at DESC',
+      limit: pageSize,
+      offset: page * pageSize,
+    );
+    final slice = rows.map(Shipment.fromRow).toList();
+    if (page == 0) _cache.clear();
     for (final s in slice) {
       if (!_cache.any((e) => e.id == s.id)) _cache.add(s);
     }
     return slice;
   }
 
-  static const _routes = [
-    ['Jakarta', 'Rotterdam'],
-    ['Singapore', 'Surabaya'],
-    ['Jakarta', 'Tokyo'],
-    ['Hamburg', 'Jakarta'],
-    ['Shanghai', 'Belawan'],
-    ['Surabaya', 'Busan'],
-  ];
-  static const _clients = [
-    'PT Garuda Trading',
-    'PT Astra Export',
-    'CV Mitra Laut'
-  ];
-
-  static const _modes = [
-    'Ocean Freight',
-    'Air Freight',
-    'Trucking',
-    'Handling'
-  ];
-
-  static final List<Shipment> _all = List.generate(20, (i) {
-    final r = _routes[i % _routes.length];
-    final up = i % 4 != 2;
-    final rev = 80 + (i * 23) % 240;
-    final prof = up ? 20 + (i * 11) % 120 : -(30 + (i * 7) % 40);
-    return Shipment(
-      'FI-2610-${(1000 + i * 137).toRadixString(16).toUpperCase().padLeft(4, '0')}',
-      _clients[i % _clients.length],
-      '${r[0]} → ${r[1]}',
-      _modes[i % _modes.length],
-      'Rp $rev jt',
-      '${prof < 0 ? '-' : ''}Rp ${prof.abs()} jt',
-      up,
-      kShipmentStatuses[i % kShipmentStatuses.length],
+  /// Ambil seluruh shipment aktif untuk dropdown pemetaan transaksi.
+  Future<List<Shipment>> fetchAllActive() async {
+    final ldb = LocalDatabase.instance;
+    final cid = await ldb.getActiveCompanyId();
+    final rows = await ldb.db.query(
+      'shipments',
+      where: 'company_id = ? AND arsip = 0',
+      whereArgs: [cid],
+      orderBy: 'created_at DESC',
     );
-  });
+    return rows.map(Shipment.fromRow).toList();
+  }
 }

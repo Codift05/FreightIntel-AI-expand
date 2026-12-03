@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 import 'package:skeletonizer/skeletonizer.dart';
-import '../../core/network/api_client.dart';
+import '../../core/storage/local_database.dart';
 import '../../core/theme/app_theme.dart';
-import '../../core/widgets/access_denied.dart';
 import '../../core/widgets/mode_icon.dart';
 import '../../core/illustrations.dart';
 import '../../core/widgets/app_card.dart';
@@ -30,14 +29,13 @@ class _ShipmentsScreenState extends State<ShipmentsScreen> {
   String? _status; // null = semua
   int _page = 0;
   bool _initialLoading = true;
-  ApiDenied? _denied;
   bool _loadingMore = false;
   bool _end = false;
 
   @override
   void initState() {
     super.initState();
-    // Cache: kalau data sudah pernah dimuat, tampil langsung tanpa skeleton.
+    LocalDatabase.instance.changeTick.addListener(_onDbChanged);
     if (_repo.hasCache) {
       _items.addAll(_repo.cached);
       _page = (_items.length / ShipmentRepository.pageSize).ceil();
@@ -53,17 +51,30 @@ class _ShipmentsScreenState extends State<ShipmentsScreen> {
     });
   }
 
+  Future<void> _onDbChanged() async {
+    _repo.clearCache();
+    if (!mounted) return;
+    setState(() {
+      _items.clear();
+      _page = 0;
+      _end = false;
+      _initialLoading = true;
+    });
+    await _loadMore();
+  }
+
   Future<void> _loadMore() async {
     if (_loadingMore || _end) return;
     setState(() => _loadingMore = true);
     final batch = await _repo.fetchPage(_page);
     if (!mounted) return;
     setState(() {
-      _denied = _repo.lastDenied;
       if (batch.isEmpty) {
         _end = true;
       } else {
-        _items.addAll(batch);
+        for (final s in batch) {
+          if (!_items.any((e) => e.id == s.id)) _items.add(s);
+        }
         _page++;
       }
       _loadingMore = false;
@@ -73,6 +84,7 @@ class _ShipmentsScreenState extends State<ShipmentsScreen> {
 
   @override
   void dispose() {
+    LocalDatabase.instance.changeTick.removeListener(_onDbChanged);
     _scroll.dispose();
     _searchCtrl.dispose();
     super.dispose();
@@ -119,18 +131,6 @@ class _ShipmentsScreenState extends State<ShipmentsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (_denied != null) {
-      return SafeArea(
-        child: AccessDenied(
-          pesan: _denied!.message,
-          perluMasukUlang: _denied!.perluMasukUlang,
-          onCobaLagi: () {
-            setState(() => (_denied = null, _initialLoading = true, _end = false));
-            _loadMore();
-          },
-        ),
-      );
-    }
     if (_initialLoading) {
       return SafeArea(
         child: Skeletonizer(
