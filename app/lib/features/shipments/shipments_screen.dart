@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 import 'package:skeletonizer/skeletonizer.dart';
+import '../../core/storage/local_database.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/mode_icon.dart';
 import '../../core/illustrations.dart';
@@ -34,7 +35,7 @@ class _ShipmentsScreenState extends State<ShipmentsScreen> {
   @override
   void initState() {
     super.initState();
-    // Cache: kalau data sudah pernah dimuat, tampil langsung tanpa skeleton.
+    LocalDatabase.instance.changeTick.addListener(_onDbChanged);
     if (_repo.hasCache) {
       _items.addAll(_repo.cached);
       _page = (_items.length / ShipmentRepository.pageSize).ceil();
@@ -50,6 +51,18 @@ class _ShipmentsScreenState extends State<ShipmentsScreen> {
     });
   }
 
+  Future<void> _onDbChanged() async {
+    _repo.clearCache();
+    if (!mounted) return;
+    setState(() {
+      _items.clear();
+      _page = 0;
+      _end = false;
+      _initialLoading = true;
+    });
+    await _loadMore();
+  }
+
   Future<void> _loadMore() async {
     if (_loadingMore || _end) return;
     setState(() => _loadingMore = true);
@@ -59,7 +72,9 @@ class _ShipmentsScreenState extends State<ShipmentsScreen> {
       if (batch.isEmpty) {
         _end = true;
       } else {
-        _items.addAll(batch);
+        for (final s in batch) {
+          if (!_items.any((e) => e.id == s.id)) _items.add(s);
+        }
         _page++;
       }
       _loadingMore = false;
@@ -69,6 +84,7 @@ class _ShipmentsScreenState extends State<ShipmentsScreen> {
 
   @override
   void dispose() {
+    LocalDatabase.instance.changeTick.removeListener(_onDbChanged);
     _scroll.dispose();
     _searchCtrl.dispose();
     super.dispose();

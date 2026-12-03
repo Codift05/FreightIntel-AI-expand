@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
-import '../../core/network/api_client.dart';
+import '../../core/analytics/local_analytics_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/pressable.dart';
@@ -33,33 +33,17 @@ class _ShipmentDetailScreenState extends State<ShipmentDetailScreen> {
     _loadPnl();
   }
 
-  static String _payLabel(String? st) => switch (st) {
-        'PAID' => 'Lunas',
-        'PARTIAL' => 'Cicilan',
-        _ => 'Belum lunas',
-      };
-
   Future<void> _loadPnl() async {
-    final res = await ApiClient.instance.get('/shipments/${s.id}/pnl');
-    if (!mounted || res is! Map<String, dynamic>) return;
-    final revs = res['revenues'];
-    final costs = res['costs'];
+    final pnl = await LocalAnalyticsService.instance.computeShipmentPnl(s.id);
+    if (!mounted) return;
     setState(() {
-      s = Shipment.fromJson(res);
-      if (revs is List && revs.isNotEmpty) {
-        _liveRevs = revs.whereType<Map<String, dynamic>>().map((r) => _Item(
-              '${r['category'] ?? 'Pendapatan'} (${r['invoiceNo'] ?? ''})',
-              (r['amountJt'] as num?)?.toInt() ?? 0,
-              _payLabel(r['paymentStatus'] as String?),
-            )).toList();
-      }
-      if (costs is List && costs.isNotEmpty) {
-        _liveCosts = costs.whereType<Map<String, dynamic>>().map((c) => _Item(
-              '${c['category'] ?? 'Biaya'} (${c['vendor'] ?? ''})',
-              (c['amountJt'] as num?)?.toInt() ?? 0,
-              _payLabel(c['paymentStatus'] as String?),
-            )).toList();
-      }
+      if (pnl.shipment != null) s = pnl.shipment!;
+      _liveRevs = pnl.revenues
+          .map((r) => _Item(r.label, r.jt, r.status))
+          .toList();
+      _liveCosts = pnl.costs
+          .map((c) => _Item(c.label, c.jt, c.status))
+          .toList();
     });
   }
 
@@ -90,11 +74,11 @@ class _ShipmentDetailScreenState extends State<ShipmentDetailScreen> {
       ),
     );
     if (entry == null || !context.mounted) return;
-    FinanceRepository.instance.add(entry);
+    await FinanceRepository.instance.add(entry);
+    if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Transaksi berhasil ditambahkan.')),
     );
-    await Future.delayed(const Duration(milliseconds: 300));
     if (mounted) _loadPnl();
   }
 

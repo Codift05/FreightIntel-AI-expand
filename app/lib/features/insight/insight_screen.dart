@@ -2,17 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 import 'package:skeletonizer/skeletonizer.dart';
-import '../../core/network/api_client.dart';
+import '../../core/analytics/local_analytics_service.dart';
+import '../../core/storage/local_database.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/pressable.dart';
 import 'ask_ai_screen.dart';
 
-typedef _Cause = ({String name, String delta, String amount, bool bad});
-typedef _Rec = ({String title, String note, String impact});
+typedef _Cause = InsightCause;
+typedef _Rec = InsightRec;
 
-/// Insight AI: temuan utama, penyebab, rekomendasi, prediksi, dan bar Tanya AI.
-/// PRD FR-AI-01..04 + FR-FC. Analisis masih contoh (belum terhubung data).
+/// Insight lokal otomatis: temuan utama, penyebab, rekomendasi, prediksi, dan Tanya Data.
 class InsightScreen extends StatefulWidget {
   const InsightScreen({super.key});
 
@@ -22,81 +22,39 @@ class InsightScreen extends StatefulWidget {
 
 class _InsightScreenState extends State<InsightScreen> {
   bool _loading = true;
-  String _headline =
-      'Profit naik 12%, tapi margin rute Jakarta → Tokyo turun 6 poin.';
-  int _predProfitJt = 820;
-  int _lowBandJt = 760;
-  int _highBandJt = 880;
-  String _expensiveVendor = 'CV Mitra Laut';
+  String _headline = 'Memuat analisis lokal...';
+  int _predProfitJt = 0;
+  int _lowBandJt = 0;
+  int _highBandJt = 0;
+  List<_Cause> _causes = const [];
+  List<_Rec> _recs = const [];
 
   @override
   void initState() {
     super.initState();
+    LocalDatabase.instance.changeTick.addListener(_loadInsights);
     _loadInsights();
   }
 
-  Future<void> _loadInsights() async {
-    final res = await ApiClient.instance.get('/insights');
-    if (res is Map<String, dynamic>) {
-      final fc = res['forecastNextMonth'];
-      final sum = res['summary'];
-      if (mounted) {
-        setState(() {
-          if (res['headline'] is String) {
-            _headline = res['headline'] as String;
-          }
-          if (fc is Map<String, dynamic>) {
-            _predProfitJt =
-                (fc['predictedProfitJt'] as num?)?.toInt() ?? _predProfitJt;
-            _lowBandJt = (fc['lowBandJt'] as num?)?.toInt() ?? _lowBandJt;
-            _highBandJt = (fc['highBandJt'] as num?)?.toInt() ?? _highBandJt;
-          }
-          if (sum is Map<String, dynamic> &&
-              sum['expensiveVendor'] is String) {
-            _expensiveVendor = sum['expensiveVendor'] as String;
-          }
-          _loading = false;
-        });
-      }
-      return;
-    }
-    await Future.delayed(const Duration(milliseconds: 500));
-    if (mounted) setState(() => _loading = false);
+  @override
+  void dispose() {
+    LocalDatabase.instance.changeTick.removeListener(_loadInsights);
+    super.dispose();
   }
 
-  List<_Cause> get _causes => <_Cause>[
-        (name: 'Biaya trucking', delta: '+18%', amount: 'Rp 14 jt', bad: true),
-        (
-          name: 'Vendor $_expensiveVendor',
-          delta: '+14%',
-          amount: 'Rp 9 jt',
-          bad: true
-        ),
-        (
-          name: 'Handling Belawan',
-          delta: '-4%',
-          amount: 'Rp 2 jt',
-          bad: false
-        ),
-      ];
-
-  List<_Rec> get _recs => <_Rec>[
-        (
-          title: 'Negosiasi ulang tarif $_expensiveVendor',
-          note: 'Tarif di atas rata-rata pasar vendor sejenis.',
-          impact: 'hemat Rp 24 jt/bln'
-        ),
-        (
-          title: 'Alihkan sebagian rute Jakarta → Tokyo ke jalur laut',
-          note: 'Margin udara turun 6 poin, laut stabil 3 bulan terakhir.',
-          impact: 'margin +4 poin'
-        ),
-        (
-          title: 'Tagih 2 invoice yang lewat jatuh tempo',
-          note: 'INV/2610/009 dan INV/2609/008.',
-          impact: 'kas +Rp 130 jt'
-        ),
-      ];
+  Future<void> _loadInsights() async {
+    final snap = await LocalAnalyticsService.instance.computeInsights();
+    if (!mounted) return;
+    setState(() {
+      _headline = snap.headline;
+      _causes = snap.causes;
+      _recs = snap.recommendations;
+      _predProfitJt = snap.predictedProfitJt;
+      _lowBandJt = snap.lowBandJt;
+      _highBandJt = snap.highBandJt;
+      _loading = false;
+    });
+  }
 
   void _askAi() => Navigator.of(context).push(
         MaterialPageRoute(builder: (_) => const AskAiScreen()),
@@ -113,14 +71,16 @@ class _InsightScreenState extends State<InsightScreen> {
           children: [
             Text('Insight', style: numStyle(size: 22)),
             const SizedBox(height: 4),
-            const Text('Analisis otomatis dari data perusahaan',
+            const Text('Analisis otomatis dari data lokal perangkat',
                 style: TextStyle(color: AppColors.muted, fontSize: 13)),
             const SizedBox(height: 18),
             _lead(),
-            const SizedBox(height: 24),
-            Text('Penyebab', style: numStyle(size: 15)),
-            const SizedBox(height: 10),
-            _causeCard(),
+            if (_causes.isNotEmpty) ...[
+              const SizedBox(height: 24),
+              Text('Sorotan penyebab', style: numStyle(size: 15)),
+              const SizedBox(height: 10),
+              _causeCard(),
+            ],
             const SizedBox(height: 24),
             Text('Rekomendasi', style: numStyle(size: 15)),
             const SizedBox(height: 10),
@@ -132,7 +92,7 @@ class _InsightScreenState extends State<InsightScreen> {
             const SizedBox(height: 24),
             _askBar(),
             const SizedBox(height: 14),
-            const Text('Analisis contoh dari data demo.',
+            const Text('Dihitung secara lokal di perangkat tanpa mengirim data ke server.',
                 style: TextStyle(color: AppColors.muted, fontSize: 12)),
           ],
         ),

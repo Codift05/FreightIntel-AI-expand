@@ -1,8 +1,9 @@
-import '../../core/network/api_client.dart';
+import 'package:sqflite/sqflite.dart';
+import '../../core/storage/local_database.dart';
+import '../../core/storage/local_session.dart';
+import '../shipments/shipment_repository.dart';
 
-/// Data layer Finance: mengambil daftar invoice dari backend NestJS
-/// (`GET /api/v1/finance/invoices`), mencatat transaksi baru (`POST /invoices`),
-/// dan mencatat cicilan/pelunasan (`POST /payments`) dengan fallback offline.
+/// Data layer Finance berbasis SQLite lokal (`LocalDatabase`).
 enum FinanceEntryType { revenue, cost }
 
 class Invoice {
@@ -33,26 +34,26 @@ class Invoice {
     this.exchangeRate = 1,
   });
 
-  factory Invoice.fromJson(Map<String, dynamic> j) => Invoice(
-        (j['no'] ?? '') as String,
-        (j['note'] ?? '') as String,
-        (j['amount'] ?? '+Rp 0 jt') as String,
-        (j['status'] ?? 'UNPAID') as String,
-        (j['paid'] as bool?) ?? false,
-        type: j['type'] == 'cost'
+  factory Invoice.fromRow(Map<String, Object?> r) => Invoice(
+        (r['no'] ?? '') as String,
+        (r['note'] ?? '') as String,
+        (r['amount'] ?? '+Rp 0 jt') as String,
+        (r['status'] ?? 'UNPAID') as String,
+        ((r['paid'] as num?)?.toInt() ?? 0) == 1,
+        type: r['type'] == 'cost'
             ? FinanceEntryType.cost
             : FinanceEntryType.revenue,
-        counterparty: j['counterparty'] as String?,
-        shipmentNo: j['shipmentNo'] as String?,
-        category: j['category'] as String?,
-        invoiceDate: j['invoiceDate'] is String
-            ? DateTime.tryParse(j['invoiceDate'] as String)
+        counterparty: r['counterparty'] as String?,
+        shipmentNo: r['shipment_no'] as String?,
+        category: r['category'] as String?,
+        invoiceDate: r['invoice_date'] is String
+            ? DateTime.tryParse(r['invoice_date'] as String)
             : null,
-        dppRupiah: (j['dppRupiah'] as num?)?.toInt(),
-        ppnRupiah: (j['ppnRupiah'] as num?)?.toInt(),
-        paidRupiah: (j['paidRupiah'] as num?)?.toInt(),
-        currency: (j['currency'] ?? 'IDR') as String,
-        exchangeRate: (j['exchangeRate'] as num?)?.toInt() ?? 1,
+        dppRupiah: (r['dpp_rupiah'] as num?)?.toInt(),
+        ppnRupiah: (r['ppn_rupiah'] as num?)?.toInt(),
+        paidRupiah: (r['paid_rupiah'] as num?)?.toInt(),
+        currency: (r['currency'] ?? 'IDR') as String,
+        exchangeRate: (r['exchange_rate'] as num?)?.toInt() ?? 1,
       );
 
   /// Nilai tagihan dalam juta (dari DPP, atau parse dari string amount).
@@ -89,66 +90,116 @@ class FinanceRepository {
 
   void clearCache() => _cache = null;
 
-  void add(Invoice entry) {
-    final existing = _cache ?? _data;
+  /// Catat invoice/transaksi baru ke SQLite lokal dan hitung ulang P&L shipment terkait.
+  Future<void> add(Invoice entry) async {
+    final existing = _cache ?? const <Invoice>[];
     _cache = [entry, ...existing];
-    ApiClient.instance.post('/finance/invoices', body: {
-      'type': entry.type == FinanceEntryType.cost ? 'cost' : 'revenue',
-      'invoiceNo': entry.no,
-      'counterparty': entry.counterparty ?? 'PT Garuda Trading',
-      'shipmentNo': entry.shipmentNo,
-      'category': entry.category ?? 'Ocean Freight',
-      'invoiceDate': entry.invoiceDate?.toIso8601String(),
-      'currency': entry.currency,
-      'exchangeRate': entry.exchangeRate,
-      'dppJt': entry.totalJt,
-      'ppnJt': entry.ppnRupiah ?? 0,
-      'paid': entry.paid,
-    });
+
+    final ldb = LocalDatabase.instance;
+    final cid = await ldb.getActiveCompanyId();
+    final isCost = entry.type == FinanceEntryType.cost;
+    final dpp = entry.totalJt;
+    final paidAmt = entry.paidRupiah ?? (entry.paid ? dpp : 0);
+
+    await ldb.db.insert(
+      'invoices',
+      {
+        'no': entry.no,
+        'company_id': cid,
+        'type': isCost ? 'cost' : 'revenue',
+        'note': entry.note,
+        'amount': entry.amount,
+        'status': entry.status,
+        'paid': entry.paid ? 1 : 0,
+        'counterparty': entry.counterparty ?? 'Umum',
+        'shipment_no': entry.shipmentNo,
+        'category': entry.category ?? 'Ocean Freight',
+        'invoice_date': (entry.invoiceDate ?? DateTime.now()).toIso8601String(),
+        'dpp_rupiah': dpp,
+        'ppn_rupiah': entry.ppnRupiah ?? 0,
+        'paid_rupiah': paidAmt,
+        'currency': entry.currency,
+        'exchange_rate': entry.exchangeRate,
+        'created_at': DateTime.now().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+
+    if (entry.shipmentNo != null && entry.shipmentNo!.isNotEmpty) {
+      await ldb.recalculateShipmentTotals(cid, entry.shipmentNo!);
+      ShipmentRepository.instance.clearCache();
+    }
+
+    await ldb.addActivityLog(
+      aktor: LocalSession.instance.userName,
+      aksi: isCost ? 'Catat biaya' : 'Catat pemasukan',
+      detail: '${entry.no} · ${entry.amount}',
+      companyId: cid,
+    );
+    ldb.notifyChanged();
   }
 
   /// Catat pembayaran (cicilan) sebesar [addJt] juta untuk invoice [no].
-  /// Status jadi PAID bila lunas, PARTIAL bila sebagian (BR-06).
-  void recordPayment(String no, int addJt) {
-    final list = (_cache ?? _data).toList();
+  /// Status menjadi PAID bila lunas, PARTIAL bila sebagian (BR-06).
+  Future<void> recordPayment(String no, int addJt) async {
+    final list = (_cache ?? await fetch()).toList();
     final i = list.indexWhere((e) => e.no == no);
     if (i < 0) return;
     final inv = list[i];
     final paidNow = (inv.paidRupiah ?? 0) + addJt;
     final full = paidNow >= inv.totalJt;
+    final newStatus = full ? 'PAID' : 'PARTIAL';
+    final newPaidAmt = full ? inv.totalJt : paidNow;
+
     list[i] = inv.copyWith(
-      status: full ? 'PAID' : 'PARTIAL',
+      status: newStatus,
       paid: full,
-      paidRupiah: full ? inv.totalJt : paidNow,
+      paidRupiah: newPaidAmt,
     );
     _cache = list;
-    ApiClient.instance.post('/finance/payments', body: {
-      'invoiceNo': no,
-      'addJt': addJt,
-    });
+
+    final ldb = LocalDatabase.instance;
+    final cid = await ldb.getActiveCompanyId();
+    await ldb.db.update(
+      'invoices',
+      {
+        'status': newStatus,
+        'paid': full ? 1 : 0,
+        'paid_rupiah': newPaidAmt,
+      },
+      where: 'company_id = ? AND no = ?',
+      whereArgs: [cid, no],
+    );
+
+    await ldb.addActivityLog(
+      aktor: LocalSession.instance.userName,
+      aksi: 'Catat pembayaran',
+      detail: '$no · Rp $addJt jt',
+      companyId: cid,
+    );
+    ldb.notifyChanged();
   }
 
   Future<List<Invoice>> fetch() async {
-    if (_cache != null) return _cache!;
-    final res = await ApiClient.instance.get('/finance/invoices');
-    if (res is List) {
-      final list = res
-          .whereType<Map<String, dynamic>>()
-          .map(Invoice.fromJson)
-          .toList();
-      if (list.isNotEmpty) {
-        return _cache = list;
-      }
-    }
-    await Future.delayed(const Duration(milliseconds: 350));
-    return _cache = _data;
+    final ldb = LocalDatabase.instance;
+    final cid = await ldb.getActiveCompanyId();
+    final rows = await ldb.db.query(
+      'invoices',
+      where: 'company_id = ?',
+      whereArgs: [cid],
+      orderBy: 'invoice_date DESC, created_at DESC',
+    );
+    return _cache = rows.map(Invoice.fromRow).toList();
   }
 
-  static const _data = [
-    Invoice('INV/2610/003', 'Handling · 2026-10-20', '+Rp 142 jt', 'PAID', true),
-    Invoice('INV/2610/017', 'Ocean Freight · 2026-10-13', '+Rp 298 jt', 'PAID', true),
-    Invoice('INV/2610/009', 'Handling · 2026-10-04', '+Rp 76 jt', 'UNPAID', false),
-    Invoice('INV/2609/013', 'Air Freight · 2026-09-10', '+Rp 263 jt', 'PAID', true),
-    Invoice('INV/2609/008', 'Trucking · 2026-09-02', '+Rp 54 jt', 'UNPAID', false),
-  ];
+  Future<List<Map<String, Object?>>> fetchRawRows() async {
+    final ldb = LocalDatabase.instance;
+    final cid = await ldb.getActiveCompanyId();
+    return ldb.db.query(
+      'invoices',
+      where: 'company_id = ?',
+      whereArgs: [cid],
+      orderBy: 'invoice_date DESC, created_at DESC',
+    );
+  }
 }

@@ -1,12 +1,14 @@
 # FreightIntel AI — Frontend (Flutter)
 
 > Living doc of the mobile frontend. **Update this on every frontend change**
-> (see [`../AGENTS.md`](../AGENTS.md) RULE 0). Backend not built; all data is demo.
+> (see [`../AGENTS.md`](../AGENTS.md) RULE 0). Arsitektur lengkap mode lokal:
+> [`LOCAL_ARCHITECTURE.md`](LOCAL_ARCHITECTURE.md).
 
 ## Mulai dari sini (serah terima)
 
-Baca `../AGENTS.md` lebih dulu: di sana ada aturan, jebakan teknis, dan
-invarian desain. Dokumen ini isinya **keadaan frontend**.
+Baca `../AGENTS.md` dan `LOCAL_ARCHITECTURE.md` lebih dulu: di sana ada aturan,
+jebakan teknis, skema SQLite lokal, dan invarian desain. Dokumen ini isinya
+**keadaan frontend (v2.0.0+3 — Local-First Native)**.
 
 ### 1. Status bundling font Onest (terverifikasi offline)
 **Bundling font Onest sudah diperbaiki dan terverifikasi tanpa internet.**
@@ -16,25 +18,27 @@ Kelima bobot (`Onest-Regular.ttf`, `Onest-Medium.ttf`, `Onest-SemiBold.ttf`,
 `flutter: fonts:`. `GoogleFonts.config.allowRuntimeFetching = false` dikunci di
 `lib/main.dart` dan diuji otomatis lewat `test/font_bundle_test.dart`.
 
-### 2. Keadaan sebenarnya
-Semua modul PRD sudah punya layar (lihat tabel di bawah). Yang **tidak** ada:
-backend, data nyata, persistensi. Semua repository `*_repository.dart` adalah
-demo in-memory; perubahan hilang saat app ditutup. Beberapa fitur sengaja
-berupa simulasi yang menjelaskan dirinya sendiri (Scan invoice, export laporan,
-chat Tanya AI) — itu keputusan sadar, bukan pekerjaan setengah jadi. Jangan
-"memperbaiki"-nya dengan membuatnya seolah berfungsi.
+### 2. Keadaan sebenarnya (per 2026-12-03, v2.0.0+3)
+Semua modul PRD sudah punya layar dan kini **berjalan 100% mandiri secara lokal
+(offline-first) memakai SQLite di perangkat**, tanpa membutuhkan backend atau
+hosting. Seluruh input (shipment, invoice, pembayaran cicilan, profil
+perusahaan, cabang, pengguna, izin peran, custom field, notifikasi, dan log
+aktivitas) disimpan permanen di `freightintel_local.db` dan dapat diekspor/pulihkan
+lewat berkas Backup JSON. Fitur `InvoiceOcrScreen` masih berupa simulasi OCR
+yang hasilnya dapat dikoreksi dan disimpan ke SQLite.
 
 ### 3. Lanjutan yang masuk akal
-1. Mulai backend NestJS + PostgreSQL sesuai PRD, lalu ganti isi tiap
-   repository satu per satu. Urutan aman: Shipment -> Revenue/Cost -> Dashboard.
-2. Saat backend masuk: uang = DECIMAL (BR-04), isolasi `company_id`
-   (FR-CMP-05), RBAC dicek di server (FR-USR-03).
+1. Sesuaikan skema & modul di `LocalDatabase` / `LocalAnalyticsService` sesuai
+   kebutuhan bisnis/tool baru (naikkan `_schemaVersion` + tulis `onUpgrade`).
+2. Integrasikan ML Kit on-device jika ingin `InvoiceOcrScreen` membaca gambar
+   struk/invoice secara nyata tanpa internet.
 
 ## Stack
 - **Flutter / Dart**, Material 3.
-- Fonts: `google_fonts` (Onest, SF-like). Icons: `iconsax_plus` (Bold = filled,
-  Linear = outline). Motion: `flutter_animate`. Loading: `skeletonizer`.
-- No state-management lib yet; screens use `StatefulWidget` + in-memory repos.
+- **Penyimpanan Lokal:** `sqflite` (SQLite native Android/iOS) + `sqflite_common_ffi` (unit test desktop).
+- **Ekspor Dokumen:** generator PDF 1.4 & CSV UTF-8 BOM murni Dart + `path_provider` + `open_filex`.
+- Fonts: `google_fonts` (Onest lokal, `allowRuntimeFetching = false`). Icons: `iconsax_plus`. Motion: `flutter_animate`. Loading: `skeletonizer`.
+- Reaktif ringan berbasis `LocalDatabase.instance.changeTick` (`ValueNotifier<int>`).
 
 ## Run
 - Emulator: AVD **`iphone_13`** (skin iPhone 13 buatan sendiri, 1170x2532
@@ -58,6 +62,15 @@ chat Tanya AI) — itu keputusan sadar, bukan pekerjaan setengah jadi. Jangan
 ## Folder map (`app/lib`)
 ```
 core/
+  storage/
+    local_database.dart    # SQLite schema v1, seed awal, backup/restore JSON,
+                           # clear/reset data, recalculateShipmentTotals, changeTick
+    local_session.dart     # Profil pengguna aktif & PIN kunci lokal opsional
+  analytics/
+    local_analytics_service.dart # Hitung Dashboard, P&L shipment, Customer,
+                           # Vendor, Laporan, Insight, dan Tanya Data lokal
+  export/
+    local_report_exporter.dart   # Generator PDF 1.4 & CSV UTF-8 BOM lokal
   theme/app_theme.dart     # tokens: AppColors, AppRadii, AppShadows, numStyle,
                            # labelStyle (sentence case), kEaseOut curve, theme
   illustrations.dart       # Illus.* asset paths + Illus.mode(type) mapping
@@ -157,14 +170,9 @@ AI benar-benar membaca data (FR-AI-05), OCR benar-benar membaca berkas, dan
 export PDF/Excel benar-benar menghasilkan file.
 
 ## Known debt / audit items
-- Semua data masih in-memory (demo): shipment, transaksi, pembayaran, pengaturan,
-  pengguna, izin, custom field, cabang, dan status/arsip hilang saat aplikasi
-  ditutup — menunggu penyambungan ke backend NestJS + PostgreSQL.
-- Insight: analisis & jawaban chat berbasis pencocokan kata kunci data demo.
-  Riwayat chat hilang saat layar ditutup.
-- Scan invoice mensimulasikan ekstraksi berkas (hasil bisa dikoreksi & disimpan).
-- Export PDF/Excel belum menghasilkan file fisik; sheet menjelaskan alasannya.
-- Pindah perusahaan baru mengganti konteks label; data modul belum difilter dari server.
+- `InvoiceOcrScreen` masih mensimulasikan ekstraksi teks dari gambar invoice (hasilnya tetap dapat diedit dan disimpan permanen ke SQLite lokal).
+- Mode Web (`flutter run -d chrome`) tidak mendukung `sqflite` standar; target utama adalah aplikasi native Android & iOS.
+- Build `.ipa` iOS rilis terbaru (`v2.0.0+3`) perlu dipicu lewat GitHub Actions macOS bila hendak dipasang ke iPhone.
 
 ## Done (recent audit fixes)
 - Seluruh 12 modul PRD (24 layar) lengkap dengan **0 `shortcut:` debt**: `CreateShipmentScreen` & `EditShipmentScreen` kini mencakup Kontainer + Jadwal ETD/ETA (`FR-SHP-01`), `RecordTransactionScreen` mendukung multi-mata uang (`IDR`/`USD`/`SGD`) + kurs ke IDR base (`BR-05`) & `No. Invoice` + pre-select shipment dari Detail, dan `NotificationScreen` mencakup keempat pengingat (`FR-NOT-01..05` termasuk kas rendah) + tombol `Baca semua`.
@@ -175,6 +183,36 @@ export PDF/Excel benar-benar menghasilkan file.
 - Insight tab icon changed star → `lamp_charge`. Finance localized to ID.
 
 ## Changelog
+- 2026-12-03 (ab) — **Pembersihan file tidak terpakai & penghapusan arsip backend.**
+  - Hapus aset gambar yatim (`mode_*.png`, `insight_hero.png`, `pattern_routes.png`, `logo.png`), hapus folder/file sisa (`app/web/`, `app/graphify-out/`, `app/lib/graphify-out/`, `app/README.md`, `app/PRODUCT.md`), hapus worktree lama, `.emulog/`, `installer/` lama, `backup/`, `backend/`, serta `docs/BACKEND.md` dan `docs/INFRA_VPS.md`.
+- 2026-12-03 (aa) — **Migrasi penuh ke arsitektur Local-First Native (`v2.0.0+3`), tanpa backend & tanpa hosting.** Rincian lengkap di [`docs/LOCAL_ARCHITECTURE.md`](LOCAL_ARCHITECTURE.md).
+  - **Hapus ketergantungan server:** `http`, `core/network/api_client.dart`, dan `core/widgets/access_denied.dart` dihapus dari runtime aplikasi.
+  - **Database SQLite permanen (`core/storage/local_database.dart`):** 10 tabel (`app_meta`, `companies`, `branches`, `users`, `role_permissions`, `custom_fields`, `activity_logs`, `shipments`, `invoices`, `notifications`) dengan isolasi `company_id`, pembaruan total P&L shipment otomatis saat invoice ditambahkan, serta `changeTick` reaktif untuk menyegarkan Dashboard, Shipments, Finance, Reports, dan Insight otomatis.
+  - **Sesi & keamanan lokal (`core/storage/local_session.dart`):** `LoginScreen` diubah menjadi ruang kerja lokal (nama pengguna + PIN opsional yang bisa diatur di Pengaturan).
+  - **Analitik & Export lokal (`core/analytics/local_analytics_service.dart`, `core/export/local_report_exporter.dart`):** Dashboard (`daily`/`monthly`/`yearly` + tren 6 bulan berskala dinamis), P&L per shipment, Customer & Vendor ranking, Laporan, Insight/Tanya Data, serta export **PDF 1.4** & **CSV UTF-8 BOM** seluruhnya dihitung dan dibuat di perangkat.
+  - **Pengaturan Backup & Reset (`SettingsScreen`):** ditambah fitur **Ekspor backup JSON**, **Pulihkan backup JSON** (`freightintel-local-v1`), **PIN kunci lokal**, **Kosongkan data transaksi** (mulai dari nol), dan **Isi ulang data contoh**.
+  - **Pengujian:** `dart analyze lib test` = 0 issues; `flutter test --no-pub` = 3/3 lulus (`test/font_bundle_test.dart` + `test/local_first_test.dart` memakai `sqflite_common_ffi` + `hooks.user_defines.sqlite3` sistem).
+- 2026-11-13 (z) — **Layar menolak dengan jujur saat server membalas 403.**
+  - Akar masalah di `ApiClient._request`: respons 401/403 jatuh ke kandidat
+    host berikutnya lalu berakhir `lastCallOnline = false; return null` -
+    **tidak bisa dibedakan dari offline**, sehingga repository diam-diam
+    menampilkan data contoh. Dengan RBAC aktif, Staff yang membuka Finance
+    akan melihat "Rp 789 jt" seolah itu data perusahaan.
+  - `ApiDenied(status, message)` (baru) dikembalikan khusus untuk 401/403,
+    membawa pesan dari server. `null` tetap berarti "tidak terjangkau".
+  - `core/widgets/access_denied.dart` (baru): `AccessDenied` mengganti **isi
+    layar sepenuhnya** - menampilkan angka contoh di samping pesan penolakan
+    justru membuat data demo terbaca sebagai data perusahaan.
+  - Lima repository (`customer`, `vendor`, `settings`, `finance`, `shipment`)
+    mengekspos `lastDenied`; enam layar memakainya: Customers, Vendors,
+    Finance, Shipments, Pengaturan, Laporan - masing-masing dengan "Coba lagi".
+  - **Bonus temuan:** sapaan Dashboard dipatok `'Owner!'` sehingga Staff yang
+    login tetap disapa "Halo, Owner!". `ApiClient` kini menyimpan `userName`
+    dan `userRole` dari respons login; sapaan dan sheet profil mengikutinya.
+  - **Terverifikasi di emulator** dengan login `andi.staff@nusantara.co.id`:
+    Finance menampilkan "Tidak punya akses - butuh REVENUE_LIHAT atau
+    COST_LIHAT" (pesan dari server), sedangkan Shipments dan Dashboard tetap
+    tampil normal karena izinnya ada. Sapaan berubah jadi "Halo, Andi!".
 - 2026-11-13 (y) — **Export laporan berfungsi + semua angka pertumbuhan palsu
   dibuang.** Rincian backend di `docs/BACKEND.md` 6 & 7.
   - Layar Laporan kini membaca `GET /reports`, jadi isinya **identik** dengan

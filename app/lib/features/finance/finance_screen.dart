@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 import 'package:skeletonizer/skeletonizer.dart';
+import '../../core/storage/local_database.dart';
 import '../../core/theme/app_theme.dart';
 import '../customers/customers_screen.dart';
 import '../reports/report_screen.dart';
@@ -34,6 +35,7 @@ class _FinanceScreenState extends State<FinanceScreen> {
   @override
   void initState() {
     super.initState();
+    LocalDatabase.instance.changeTick.addListener(_onDbChanged);
     if (_repo.hasCache) {
       _inv = _repo.cached;
       _loading = false;
@@ -42,8 +44,13 @@ class _FinanceScreenState extends State<FinanceScreen> {
     }
   }
 
+  void _onDbChanged() {
+    if (mounted) _load();
+  }
+
   @override
   void dispose() {
+    LocalDatabase.instance.changeTick.removeListener(_onDbChanged);
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -148,10 +155,11 @@ class _FinanceScreenState extends State<FinanceScreen> {
     );
     ctrl.dispose();
     if (amt == null || amt <= 0 || !mounted) return;
-    _repo.recordPayment(e.no, amt);
+    await _repo.recordPayment(e.no, amt);
+    if (!mounted) return;
     setState(() => _inv = _repo.cached);
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Pembayaran dicatat.')),
+      const SnackBar(content: Text('Pembayaran dicatat ke penyimpanan lokal.')),
     );
   }
 
@@ -168,10 +176,11 @@ class _FinanceScreenState extends State<FinanceScreen> {
       ),
     );
     if (entry == null || !mounted) return;
-    _repo.add(entry);
+    await _repo.add(entry);
+    if (!mounted) return;
     setState(() => _inv = _repo.cached);
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Transaksi contoh ditambahkan.')),
+      const SnackBar(content: Text('Transaksi tersimpan di perangkat.')),
     );
   }
 

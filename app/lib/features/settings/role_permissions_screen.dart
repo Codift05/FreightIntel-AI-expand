@@ -30,13 +30,8 @@ class _RolePermissionsScreenState extends State<RolePermissionsScreen> {
       return;
     }
     HapticFeedback.selectionClick();
-    setState(() {
-      final set = _repo.permissions[_role]![modul]!;
-      if (set.contains(aksi)) {
-        set.remove(aksi);
-      } else {
-        set.add(aksi);
-      }
+    _repo.togglePermission(_role, modul, aksi).then((_) {
+      if (mounted) setState(() {});
     });
   }
 

@@ -45,11 +45,11 @@ class _InvoiceOcrScreenState extends State<InvoiceOcrScreen> {
     if (mounted) setState(() => _step = _Step.hasil);
   }
 
-  void _simpan() {
+  Future<void> _simpan() async {
     final dpp = int.tryParse(_dpp.text.trim()) ?? 0;
     final ppn = int.tryParse(_ppn.text.trim()) ?? 0;
     final jt = (dpp / 1000000).round();
-    FinanceRepository.instance.add(Invoice(
+    await FinanceRepository.instance.add(Invoice(
       _noInvoice.text.trim(),
       '${_kategori.text.trim()} · ${_tanggal.text.trim()}',
       '${_tipe == FinanceEntryType.revenue ? '+' : '-'}Rp $jt jt',
@@ -62,6 +62,7 @@ class _InvoiceOcrScreenState extends State<InvoiceOcrScreen> {
       ppnRupiah: (ppn / 1000000).round(),
       paidRupiah: 0,
     ));
+    if (!mounted) return;
     Navigator.of(context).pop(true);
   }
 

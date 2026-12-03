@@ -61,8 +61,9 @@ class _BranchesScreenState extends State<BranchesScreen> {
       ),
     );
     if (ok == true && nama.text.trim().isNotEmpty) {
-      setState(() => _repo.addBranch(Branch(nama.text.trim(),
-          kota.text.trim().isEmpty ? '-' : kota.text.trim())));
+      await _repo.addBranch(Branch(nama.text.trim(),
+          kota.text.trim().isEmpty ? '-' : kota.text.trim()));
+      if (mounted) setState(() {});
     }
     nama.dispose();
     kota.dispose();

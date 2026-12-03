@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 import '../../core/illustrations.dart';
-import '../../core/network/api_client.dart';
+import '../../core/storage/local_database.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_card.dart';
 import '../../core/widgets/empty_state.dart';
@@ -21,44 +21,7 @@ class NotificationScreen extends StatefulWidget {
 }
 
 class _NotificationScreenState extends State<NotificationScreen> {
-  final _items = <_Notif>[
-    _Notif(
-      IconsaxPlusBold.receipt_item,
-      AppColors.warning,
-      'Invoice jatuh tempo',
-      'Piutang INV/2610/009 (Rp 76 jt · PT Garuda Trading) jatuh tempo 3 hari lagi.',
-      '2 jam lalu',
-    ),
-    _Notif(
-      IconsaxPlusBold.money_send,
-      AppColors.loss,
-      'Hutang vendor jatuh tempo',
-      'Tagihan Meratus Line untuk FI-2610-03E8 mendekati tenggat pembayaran.',
-      '5 jam lalu',
-    ),
-    _Notif(
-      IconsaxPlusBold.wallet_remove,
-      AppColors.loss,
-      'Peringatan kas operasional',
-      'Cadangan kas cabang Surabaya mendekati batas minimum minggu ini.',
-      '8 jam lalu',
-    ),
-    _Notif(
-      IconsaxPlusBold.truck,
-      AppColors.ink,
-      'Shipment tertahan (delay)',
-      'FI-2610-04FA tertahan di pemeriksaan Customs pelabuhan tujuan.',
-      '1 hari lalu',
-    ),
-    _Notif(
-      IconsaxPlusBold.wallet_money,
-      AppColors.greenInk,
-      'Pembayaran masuk',
-      'INV/2610/017 telah dilunasi penuh (Rp 298 jt).',
-      '2 hari lalu',
-      read: true,
-    ),
-  ];
+  final _items = <_Notif>[];
 
   bool get _hasUnread => _items.any((e) => !e.read);
 
@@ -77,35 +40,61 @@ class _NotificationScreenState extends State<NotificationScreen> {
       };
 
   Future<void> _loadNotifications() async {
-    final res = await ApiClient.instance.get('/notifications');
-    if (!mounted || res is! List || res.isEmpty) return;
-    final list = res.whereType<Map<String, dynamic>>().map((n) {
+    final ldb = LocalDatabase.instance;
+    final cid = await ldb.getActiveCompanyId();
+    final rows = await ldb.db.query(
+      'notifications',
+      where: 'company_id = ?',
+      whereArgs: [cid],
+      orderBy: 'id DESC',
+    );
+    if (!mounted) return;
+    final list = rows.map((n) {
       final (icon, color) = _styleForKind(n['kind'] as String?);
       return _Notif(
         icon,
         color,
         (n['title'] ?? 'Notifikasi') as String,
         (n['body'] ?? '') as String,
-        'Baru saja',
-        read: (n['isRead'] as bool?) ?? false,
+        (n['time_label'] ?? 'Baru saja') as String,
+        id: (n['id'] as num?)?.toInt(),
+        read: ((n['is_read'] as num?)?.toInt() ?? 0) == 1,
       );
     }).toList();
-    if (list.isNotEmpty) {
-      setState(() {
-        _items
-          ..clear()
-          ..addAll(list);
-      });
-    }
+    setState(() {
+      _items
+        ..clear()
+        ..addAll(list);
+    });
   }
 
-  void _markAllRead() {
+  Future<void> _markAllRead() async {
     setState(() {
       for (final n in _items) {
         n.read = true;
       }
     });
-    ApiClient.instance.patch('/notifications/read-all');
+    final ldb = LocalDatabase.instance;
+    final cid = await ldb.getActiveCompanyId();
+    await ldb.db.update(
+      'notifications',
+      {'is_read': 1},
+      where: 'company_id = ?',
+      whereArgs: [cid],
+    );
+  }
+
+  Future<void> _markOneRead(_Notif n) async {
+    if (n.read) return;
+    setState(() => n.read = true);
+    if (n.id != null) {
+      await LocalDatabase.instance.db.update(
+        'notifications',
+        {'is_read': 1},
+        where: 'id = ?',
+        whereArgs: [n.id],
+      );
+    }
   }
 
   @override
@@ -154,7 +143,7 @@ class _NotificationScreenState extends State<NotificationScreen> {
                         final n = _items[i];
                         return AppCard(
                           shadow: AppShadows.soft,
-                          onTap: () => setState(() => n.read = true),
+                          onTap: () => _markOneRead(n),
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -215,10 +204,11 @@ class _NotificationScreenState extends State<NotificationScreen> {
 }
 
 class _Notif {
+  final int? id;
   final IconData icon;
   final Color color;
   final String title, body, time;
   bool read;
   _Notif(this.icon, this.color, this.title, this.body, this.time,
-      {this.read = false});
+      {this.id, this.read = false});
 }

@@ -99,7 +99,9 @@ class _CustomersScreenState extends State<CustomersScreen> {
                           child: _row(rows[i], i + 1),
                         ),
                     const SizedBox(height: 4),
-                    const DemoNote(),
+                    const DemoNote(
+                      text: 'Dihitung otomatis dari data shipment & pemasukan lokal.',
+                    ),
                   ],
                 ),
               ),

@@ -44,14 +44,15 @@ class _CompanyScreenState extends State<CompanyScreen> {
     super.dispose();
   }
 
-  void _simpan() {
-    _repo.updateActive(_repo.active.copyWith(
+  Future<void> _simpan() async {
+    await _repo.updateActive(_repo.active.copyWith(
       nama: _nama.text.trim(),
       npwp: _npwp.text.trim(),
       alamat: _alamat.text.trim(),
       mataUang: _mataUang,
       ppnPersen: double.tryParse(_ppn.text.trim()) ?? _repo.active.ppnPersen,
     ));
+    if (!mounted) return;
     setState(() => _berubah = false);
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Profil perusahaan tersimpan.')),

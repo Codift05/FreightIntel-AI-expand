@@ -50,12 +50,11 @@ class _UsersScreenState extends State<UsersScreen> {
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Pressable(
                     onTap: () {
-                      setState(() {
-                        final i = _repo.users.indexOf(u);
-                        if (i >= 0) {
-                          _repo.users[i] = u.copyWith(peran: r);
-                        }
-                      });
+                      final i = _repo.users.indexOf(u);
+                      if (i >= 0) {
+                        _repo.updateUser(i, u.copyWith(peran: r));
+                        setState(() {});
+                      }
                       Navigator.of(ctx).pop();
                     },
                     child: Container(
@@ -89,10 +88,11 @@ class _UsersScreenState extends State<UsersScreen> {
               const SizedBox(height: 8),
               Pressable(
                 onTap: () {
-                  setState(() {
-                    final i = _repo.users.indexOf(u);
-                    if (i >= 0) _repo.users[i] = u.copyWith(aktif: !u.aktif);
-                  });
+                  final i = _repo.users.indexOf(u);
+                  if (i >= 0) {
+                    _repo.updateUser(i, u.copyWith(aktif: !u.aktif));
+                    setState(() {});
+                  }
                   Navigator.of(ctx).pop();
                 },
                 child: Container(
@@ -155,13 +155,16 @@ class _UsersScreenState extends State<UsersScreen> {
                   onPressed: () {
                     final n = nama.text.trim();
                     if (n.isNotEmpty) {
-                      setState(() => _repo.addUser(AppUser(
+                      _repo.addUser(AppUser(
                           n,
                           email.text.trim().isEmpty
                               ? '-'
                               : email.text.trim(),
                           'Staff',
-                          _repo.branches.first.nama)));
+                          _repo.branches.isEmpty
+                              ? 'Kantor Pusat'
+                              : _repo.branches.first.nama));
+                      setState(() {});
                     }
                     Navigator.of(ctx).pop();
                   },

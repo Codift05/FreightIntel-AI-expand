@@ -88,7 +88,9 @@ class _VendorsScreenState extends State<VendorsScreen> {
                           child: _row(v),
                         ),
                     const SizedBox(height: 16),
-                    const DemoNote(),
+                    const DemoNote(
+                      text: 'Dihitung otomatis dari catatan biaya vendor lokal.',
+                    ),
                   ],
                 ),
               ),
